@@ -12,12 +12,16 @@ logger = logging.getLogger(__name__)
 # Seconds before an archivebox subprocess is abandoned, so one hung archive cannot stall a crawl.
 ARCHIVEBOX_TIMEOUT = 300
 
+def archivebox_available() -> bool:
+    return shutil.which("archivebox") is not None
+
+
 def archive_url(url: str, archivebox_args: Optional[list]=None) -> dict:
     """Call ArchiveBox CLI to archive a single URL. Returns parsed JSON if available, else a minimal dict.
 
     Requires `archivebox` on PATH. This function uses `archivebox add --json <url>` when available.
     """
-    if shutil.which("archivebox") is None:
+    if not archivebox_available():
         # Not installed: retrying a missing binary only slept 6 seconds per page
         # before the crawler fell back to a direct fetch anyway.
         return {}

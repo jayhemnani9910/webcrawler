@@ -31,6 +31,7 @@ def site(monkeypatch):
     monkeypatch.setattr(crawler, 'http_get', fake_get)
     monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url: [u for u in s.pages if u != root])
     monkeypatch.setattr(crawler, 'archive_url', lambda url: {})
+    monkeypatch.setattr(crawler, 'archivebox_available', lambda: False)
     monkeypatch.setattr(crawler.time, 'sleep', lambda secs: None)
 
     site_id = db.add_site(root, root)
@@ -148,3 +149,20 @@ def test_run_cycle_marks_a_site_whose_pages_all_fail(site):
         conn.executemany('UPDATE Sites SET active=1 WHERE id=?', [(i,) for i in others])
         conn.commit()
         conn.close()
+
+
+def test_one_crawl_delay_per_request_without_archivebox(site, monkeypatch):
+    """Without ArchiveBox each page used to wait the delay twice, plus a fixed
+    extra second after storing a version."""
+    a, b = site.root + '/a', site.root + '/b'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('alpha text')), b: (200, _page('beta text'))}
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET crawl_delay=5 WHERE id=?', (site.id,))
+    conn.commit()
+    conn.close()
+    slept = []
+    monkeypatch.setattr(crawler.time, 'sleep', lambda secs: slept.append(secs))
+    monkeypatch.setattr(crawler.time, 'time', lambda: 1000.0)
+    site.crawl()
+    # three requests (homepage, /a, /b): a full delay before each but the first
+    assert slept == [5, 5]

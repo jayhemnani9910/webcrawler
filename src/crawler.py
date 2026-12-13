@@ -14,7 +14,7 @@ except Exception:
 
 from . import utils
 from . import db
-from .archivebox_interface import archive_url, get_archived_html
+from .archivebox_interface import archive_url, archivebox_available, get_archived_html
 from .http_client import get as http_get
 from . import crypto_asym, merkle
 
@@ -258,14 +258,17 @@ class SiteWatcher:
                 except Exception:
                     pass
             # call ArchiveBox. Every request to the site waits out its crawl delay,
-            # not only the homepage one.
-            self._maybe_sleep(site_id, crawl_delay)
-            try:
-                meta = archive_url(url)
-            except Exception as e:
-                logger.exception('archive_url failed for %s: %s', url, e)
-                meta = {}
-            self._last_request_time[site_id] = time.time()
+            # not only the homepage one. Without ArchiveBox no request is made
+            # here, so neither wait nor reset the clock, or the live fetch below
+            # waits a second full delay for nothing.
+            meta = {}
+            if archivebox_available():
+                self._maybe_sleep(site_id, crawl_delay)
+                try:
+                    meta = archive_url(url)
+                except Exception as e:
+                    logger.exception('archive_url failed for %s: %s', url, e)
+                self._last_request_time[site_id] = time.time()
             # best-effort: get archived time
             archived_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             # try to locate HTML inside ArchiveBox output if metadata contains path
@@ -362,7 +365,6 @@ class SiteWatcher:
                 new_images = [i for i in images if i not in old_images]
                 db.insert_change(last_ver['id'], new_vid, added, removed, new_images)
             db.mark_page_archived(page_id, archived_at)
-            time.sleep(1)
         return counts
 
     def run_cycle(self):
