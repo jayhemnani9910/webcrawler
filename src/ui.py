@@ -1,6 +1,6 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from . import db
 import os
 try:
@@ -173,6 +173,13 @@ def site_edit(site_id):
     conn.close()
     abort(404)
   if request.method == 'POST':
+    # The form changes what gets watched and needs no login, so any page open
+    # in the owner's browser could post to it. Browsers send Origin (or at
+    # least Referer) with a form POST; refuse one that comes from elsewhere.
+    sender = request.headers.get('Origin') or request.headers.get('Referer')
+    if sender and urlparse(sender).netloc != request.host:
+      conn.close()
+      abort(403)
     active = 1 if request.form.get('active') == 'on' else 0
     # Leading or trailing spaces also make requests reject the header.
     user_agent = (request.form.get('user_agent') or '').strip() or None
