@@ -1,3 +1,4 @@
+import math
 import requests
 import time
 import logging
@@ -18,9 +19,13 @@ def _is_text_type(content_type: str) -> bool:
 
 def _retry_wait(r, attempt: int) -> float:
     try:
-        return min(float(r.headers.get('Retry-After', '')), 60.0)
+        wait = float(r.headers.get('Retry-After', ''))
     except ValueError:
         return 1 + attempt
+    # A negative or nan value made time.sleep raise.
+    if not math.isfinite(wait) or wait < 0:
+        return 1 + attempt
+    return min(wait, 60.0)
 
 
 def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_modified: Optional[str]=None, retries: int=3, timeout: int=15) -> Tuple[int, dict, str]:
@@ -39,12 +44,14 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
     for attempt in range(retries):
         try:
             r = requests.get(url, headers=hdrs, timeout=timeout, stream=True)
+            if r.status_code in RETRY_STATUSES and attempt < retries - 1:
+                wait = _retry_wait(r, attempt)
+                # Give the connection back before waiting.
+                r.close()
+                logger.warning('GET %s answered %s (attempt %s), retrying in %ss', url, r.status_code, attempt+1, wait)
+                time.sleep(wait)
+                continue
             with r:
-                if r.status_code in RETRY_STATUSES and attempt < retries - 1:
-                    wait = _retry_wait(r, attempt)
-                    logger.warning('GET %s answered %s (attempt %s), retrying in %ss', url, r.status_code, attempt+1, wait)
-                    time.sleep(wait)
-                    continue
                 content_type = r.headers.get('content-type', '').lower()
                 if r.status_code == 304 or not _is_text_type(content_type):
                     return r.status_code, r.headers, ''

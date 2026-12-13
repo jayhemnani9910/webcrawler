@@ -70,3 +70,14 @@ def test_503_is_retried(monkeypatch):
 def test_last_503_is_returned(monkeypatch):
     _serve(monkeypatch, [_resp(503, b'busy'), _resp(503, b'busy')])
     assert http_client.get('https://h.example/', retries=2)[0] == 503
+
+
+def test_429_waits_as_told_but_not_forever(monkeypatch):
+    calls = _serve(monkeypatch, [_resp(429, extra={'Retry-After': '3'}), _resp(429, extra={'Retry-After': '9999'}),
+                                 _resp(429, extra={'Retry-After': '-5'}), _resp(429, extra={'Retry-After': 'nan'}),
+                                 _resp(200, b'<p>ok</p>')])
+    slept = []
+    monkeypatch.setattr(http_client.time, 'sleep', slept.append)
+    status, headers, text = http_client.get('https://h.example/', retries=5)
+    assert status == 200 and len(calls) == 5
+    assert slept == [3.0, 60.0, 3, 4]
