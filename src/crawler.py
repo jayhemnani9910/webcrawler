@@ -204,6 +204,7 @@ class SiteWatcher:
         conn = db.get_conn()
         cur = conn.cursor()
         rows = cur.execute("SELECT * FROM Pages WHERE site_id=?", (site_id,)).fetchall()
+        conn.close()
         for row in rows:
             page_id = row['id']
             url = row['url']
@@ -323,7 +324,6 @@ class SiteWatcher:
                 db.insert_change(last_ver['id'], new_vid, added, removed, new_images)
             db.mark_page_archived(page_id, archived_at)
             time.sleep(1)
-        conn.close()
 
     def run_cycle(self):
         conn = db.get_conn()
