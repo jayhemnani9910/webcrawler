@@ -55,6 +55,8 @@ secrets/
 # Runtime output
 anchors/
 backups/
+services/otsd-sim/data/*
+!services/otsd-sim/data/.gitkeep
 archivebox_data/
 .ruff_cache/
 
