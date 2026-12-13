@@ -27,12 +27,11 @@ def test_merkle_root_and_proof():
     assert merkle.verify_proof(b'c', proof, root, 2)
 
 
-def test_merkle_distributed_root_matches_merkle_root():
-    # merkle_sync.py's cross-node delta/forest root anchors on
-    # merkle_distributed.merkle_root, a separately written function with the
-    # same name and near-identical logic as merkle.merkle_root. Nothing else
-    # in the suite calls it directly, so a divergence (e.g. a wrong pairing
-    # order fixed in one copy but not the other) would go unnoticed.
-    leaves = [b'a', b'b', b'c', b'd']
-    root = merkle_distributed.merkle_root(leaves)
-    assert root.hex() == EXPECTED_ROOT_ABCD
+def test_forest_root_from_blob_is_sorted_merkle_root():
+    # merkle_sync.py anchors cross-node deltas on compute_tree_root_from_blob.
+    # This test used to call merkle_distributed.merkle_root, which is the same
+    # function as merkle.merkle_root re-imported, so it only repeated the test
+    # above. The blob root must be the known root of the sorted node hashes,
+    # whatever order the nodes arrive in.
+    blob = {'nodes': [{'node_hash': h} for h in ('d', 'b', 'a', 'c')]}
+    assert merkle_distributed.compute_tree_root_from_blob(blob) == EXPECTED_ROOT_ABCD
