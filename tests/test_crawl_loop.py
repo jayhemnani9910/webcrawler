@@ -309,3 +309,23 @@ def test_crawl_delay_only_from_our_group_and_capped():
     p = RobotFileParser()
     p.parse(''.splitlines())
     assert crawler.robots_crawl_delay(p, crawler.USER_AGENT) is None
+
+
+def test_fetch_robots_status_handling(monkeypatch):
+    class R:
+        def __init__(self, status, text=''):
+            self.status_code, self.text = status, text
+
+    for status, expected in ((200, 'User-agent: *\nDisallow: /x'), (404, ''), (403, 'User-agent: *\nDisallow: /'),
+                             (503, None), (429, None)):
+        monkeypatch.setattr(crawler.requests, 'get', lambda *a, **k: R(status, 'User-agent: *\nDisallow: /x'))
+        assert crawler.fetch_robots('https://r.example') == expected, status
+
+
+def test_saved_robots_rules_survive_an_unreachable_robots_txt(site):
+    p = site.root + '/private/x'
+    site.pages = {site.root: (200, '<html></html>'), p: (200, _page('secret'))}
+    site.robots = None  # fetch_robots: could not be fetched
+    site.crawl()
+    assert _versions(site.id, p) == []
+    assert _site_row(site.id)['robots_txt'] == 'User-agent: *\nDisallow: /private'

@@ -34,6 +34,10 @@ def fetch_robots(root_url, user_agent=USER_AGENT):
         # failure means no rules. An error page's body is not a robots.txt.
         if r.status_code in (401, 403):
             return 'User-agent: *\nDisallow: /'
+        if r.status_code == 429 or r.status_code >= 500:
+            # The server is busy or broken, not saying "no rules". Returning ''
+            # here made a crawl overwrite the saved rules with allow-all.
+            return None
         if r.status_code != 200:
             return ''
         return r.text
