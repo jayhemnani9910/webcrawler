@@ -47,8 +47,9 @@ def create_delta(site_id: int, node_payloads: List[Dict]) -> Dict:
 
 def sign_delta(delta: Dict) -> str:
     j = json.dumps(delta, sort_keys=True).encode('utf-8')
-    sig = crypto_asym.sign_bytes(j)
-    return sig
+    # The local key, not KMS: signer_did resolves to the local public key, and
+    # verify_delta checks against that.
+    return crypto_asym.sign_bytes_local(j)
 
 
 def attach_sequence_and_sign(delta: Dict, signer_did: str = None) -> Dict:
