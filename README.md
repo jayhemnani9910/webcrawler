@@ -18,7 +18,7 @@ In the GIF I crawled a three-page test site on localhost, changed a price on the
 python -m src.main add-site https://example.com   # find pages from the sitemap and homepage links
 python -m src.main run                            # crawl now, then every 2 hours (Ctrl-C to stop)
 python -m src.main status                         # sites, page counts, last crawl, ok/partial/error
-python -m src.main search "query"                 # full-text search over every stored version
+python -m src.main search "query"                 # full-text search over every stored version, one line per hit
 python -m src.main web                            # web UI on http://127.0.0.1:1212
 ```
 
@@ -48,7 +48,8 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 | `/` | Watched sites with page counts and last crawl time |
 | `/site/<id>` | Pages of a site and how many versions each has |
 | `/site/<id>/edit` | Turn a site on or off, set its user agent and crawl delay |
-| `/search` | Search with site and month facets, paginated |
+| `/search` | Search with site and month facets, paginated; each hit names its page and links to the stored version |
+| `/version/<id>` | One stored version of a page, with links to the older and newer one |
 | `/api/search?q=` | Same search as JSON |
 | `/health` | `{"status": "ok"}` when the database answers |
 | `/metrics` | Prometheus metrics (a search request counter) |

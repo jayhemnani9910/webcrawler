@@ -17,7 +17,14 @@ Endpoints
 
 /search (GET)
 - Web UI: full-text search form and results, with site/date facets and pagination.
+  Each result names its page URL and links to `/version/<id>`. Paging keeps the
+  `site` and `date` filters.
   Query params: `q`, `page`, `per_page` (1 to 100, default 10), `site`, `date`.
+
+/version/<id> (GET)
+- Web UI: one stored version of a page: its URL, when it was stored, the extracted
+  text, its SHA-256 and whether it was signed, with links to the older and newer
+  version of the same page. 404 if the id does not exist.
 
 /health (GET)
 - Returns {"status": "ok"} if the database is reachable, else {"status": "error"}
@@ -51,7 +58,7 @@ not match the expected token gets HTTP 401.
 
 /api/search (GET)
 - Query params: `q` (required; missing or empty returns {"results": []}).
-- Returns {"results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet"}, ...]}.
+- Returns {"results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet", "page_id", "url"}, ...]}.
 - No authentication.
 
 /api/merkle/push (POST)

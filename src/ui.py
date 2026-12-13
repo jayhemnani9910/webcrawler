@@ -1,5 +1,6 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
+from urllib.parse import quote
 from . import db
 import os
 try:
@@ -98,6 +99,9 @@ SEARCH_TMPL = _page('Search', '''
   <input name="q" value="{{q or ''}}">
   <input type="submit" value="Search">
 </form>
+{% if q and not results %}
+  <p>No results for "{{q}}".</p>
+{% endif %}
 {% if results %}
   <h2>Results ({{total}})</h2>
   <div class="facets">
@@ -119,16 +123,16 @@ SEARCH_TMPL = _page('Search', '''
     <div>
       <ul>
       {% for r in results %}
-        <li>PV {{r.page_version_id}} (site {{r.site_id}}) — {{r.archived_at}}<br>{{r.snippet}}</li>
+        <li><a href="/version/{{r.page_version_id}}">{{r.url or 'page version ' ~ r.page_version_id}}</a> — {{r.archived_at}}<br>{{r.snippet}}</li>
       {% endfor %}
       </ul>
       <div style="margin-top:1rem">
         {% if page>1 %}
-          <a href="/search?q={{q|urlencode}}&page={{page-1}}&per_page={{per_page}}">Previous</a>
+          <a href="/search?q={{q|urlencode}}{{filter_qs}}&page={{page-1}}&per_page={{per_page}}">Previous</a>
         {% endif %}
         &nbsp; Page {{page}} &nbsp;
         {% if page*per_page < total %}
-          <a href="/search?q={{q|urlencode}}&page={{page+1}}&per_page={{per_page}}">Next</a>
+          <a href="/search?q={{q|urlencode}}{{filter_qs}}&page={{page+1}}&per_page={{per_page}}">Next</a>
         {% endif %}
       </div>
     </div>
@@ -225,7 +229,8 @@ def search():
         'content_hash': r['content_hash'],
         'site_id': r['site_id'] if 'site_id' in r.keys() else None,
         'archived_at': r['archived_at'] if 'archived_at' in r.keys() else None,
-        'snippet': _snippet_html(r['snippet'] if 'snippet' in r.keys() else '')
+        'snippet': _snippet_html(r['snippet'] if 'snippet' in r.keys() else ''),
+        'url': r['url'],
       })
   total = len(results)
   # pagination slice
@@ -250,7 +255,39 @@ def search():
     dt = r.get('archived_at') or ''
     ym = dt[:7] if dt else 'unknown'
     date_facets[ym] = date_facets.get(ym, 0) + 1
-  return render_template_string(SEARCH_TMPL, q=q, results=paged, site_facets=site_facets, date_facets=date_facets, site_names=site_names, page=page, per_page=per_page, total=total)
+  # Paging links keep the active site and month filters.
+  filter_qs = ''
+  if q:
+    filter_qs = ''.join('&%s=%s' % (k, quote(request.args[k])) for k in ('site', 'date') if request.args.get(k))
+  return render_template_string(SEARCH_TMPL, q=q, results=paged, site_facets=site_facets, date_facets=date_facets, site_names=site_names, page=page, per_page=per_page, total=total, filter_qs=filter_qs)
+
+
+VERSION_TMPL = _page('Page version', '''
+<h1>{{v.url or 'Page version ' ~ v.id}}</h1>
+<p>Stored {{v.archived_at}}{% if v.url and v.url.startswith(('http://', 'https://')) %} — <a href="{{v.url}}" rel="noopener noreferrer">open live page</a>{% endif %}</p>
+<p>
+  {% if prev_id %}<a href="/version/{{prev_id}}">Older version</a>{% else %}Oldest version{% endif %}
+  &nbsp;|&nbsp;
+  {% if next_id %}<a href="/version/{{next_id}}">Newer version</a>{% else %}Newest version{% endif %}
+</p>
+<pre style="white-space: pre-wrap">{{v.content_text}}</pre>
+<p><small>SHA-256 {{v.content_hash}} — {{'signed' if v.signature else 'not signed'}}</small></p>
+<p><a href="/site/{{v.site_id}}">Back to site</a></p>
+''')
+
+
+@app.route('/version/<int:version_id>')
+def version_view(version_id):
+    conn = db.get_conn()
+    cur = conn.cursor()
+    v = cur.execute('SELECT pv.*, p.url FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id WHERE pv.id=?', (version_id,)).fetchone()
+    if not v:
+        conn.close()
+        abort(404)
+    prev_row = cur.execute('SELECT id FROM PageVersions WHERE page_id=? AND id<? ORDER BY id DESC LIMIT 1', (v['page_id'], version_id)).fetchone()
+    next_row = cur.execute('SELECT id FROM PageVersions WHERE page_id=? AND id>? ORDER BY id LIMIT 1', (v['page_id'], version_id)).fetchone()
+    conn.close()
+    return render_template_string(VERSION_TMPL, v=v, prev_id=prev_row and prev_row['id'], next_id=next_row and next_row['id'])
 
 
 @app.route('/health')
@@ -353,7 +390,9 @@ def api_search():
       'content_hash': r['content_hash'],
       'site_id': r['site_id'] if 'site_id' in r.keys() else None,
       'archived_at': r['archived_at'] if 'archived_at' in r.keys() else None,
-      'snippet': r['snippet'] if 'snippet' in r.keys() else ''
+      'snippet': r['snippet'] if 'snippet' in r.keys() else '',
+      'page_id': r['page_id'],
+      'url': r['url'],
     })
   return {'results': out}
 

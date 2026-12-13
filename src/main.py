@@ -19,6 +19,14 @@ root.setLevel(logging.INFO)
 root.addHandler(handler)
 
 
+def format_search_hit(row):
+    """One line per hit: version id, time, page url, snippet without the FTS
+    <b> markers or line breaks."""
+    snippet = (row['snippet'] or '').replace('<b>', '').replace('</b>', '')
+    snippet = ' '.join(snippet.split())
+    return f"{row['page_version_id']}  {row['archived_at']}  {row['url'] or '?'}  {snippet}"
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='cmd')
@@ -76,7 +84,7 @@ def main():
     if args.cmd == 'search':
         rows = db.search_page_versions(args.query, limit=20)
         for r in rows:
-            print(r['page_version_id'], r['snippet'] or '')
+            print(format_search_hit(r))
         return
     if args.cmd == 'run':
         sched = BlockingScheduler()

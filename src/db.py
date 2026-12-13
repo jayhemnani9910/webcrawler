@@ -235,25 +235,34 @@ def insert_page_version(site_id, page_id, archived_at, content_text, content_has
 
 def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None):
     """Full-text search. site_id and date_prefix (e.g. '2026-09') filter in SQL,
-    before the limit, so a filtered search is not cut down to the top `limit` overall."""
+    before the limit, so a filtered search is not cut down to the top `limit` overall.
+    Each row also carries the page's url and page_id."""
     conn = get_conn()
     cur = conn.cursor()
     filters, params = '', []
     if site_id is not None:
-        filters += ' AND site_id = ?'
+        filters += ' AND pv.site_id = ?'
         params.append(site_id)
     if date_prefix:
-        filters += ' AND archived_at LIKE ?'
+        filters += ' AND pv.archived_at LIKE ?'
         params.append(date_prefix + '%')
+    page_join = ' JOIN PageVersions pv ON pv.id = PageVersionsFTS.page_version_id LEFT JOIN Pages p ON p.id = pv.page_id'
     try:
         # use bm25 ranking if available; return site_id and archived_at for faceting
-        q = "SELECT page_version_id, content_hash, site_id, archived_at, snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet FROM PageVersionsFTS WHERE PageVersionsFTS MATCH ?" + filters + " ORDER BY bm25(PageVersionsFTS) LIMIT ?"
+        q = ("SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
+             " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet"
+             " FROM PageVersionsFTS" + page_join +
+             " WHERE PageVersionsFTS MATCH ?" + filters + " ORDER BY bm25(PageVersionsFTS) LIMIT ?")
         rows = cur.execute(q, (query_text, *params, limit)).fetchall()
         conn.close()
         return rows
     except Exception:
         # fallback: basic LIKE search
-        rows = cur.execute("SELECT id as page_version_id, content_hash, substr(content_text, 1, 200) as snippet, site_id, archived_at FROM PageVersions WHERE content_text LIKE ?" + filters + " LIMIT ?", (f'%{query_text}%', *params, limit)).fetchall()
+        rows = cur.execute("SELECT pv.id as page_version_id, pv.content_hash, substr(pv.content_text, 1, 200) as snippet,"
+                           " pv.site_id, pv.archived_at, pv.page_id, p.url"
+                           " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
+                           " WHERE pv.content_text LIKE ?" + filters + " LIMIT ?",
+                           (f'%{query_text}%', *params, limit)).fetchall()
         conn.close()
         return rows
 
