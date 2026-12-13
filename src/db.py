@@ -274,6 +274,12 @@ def insert_version_with_change(site_id, page_id, archived_at, content_text, cont
     return vid
 
 
+def fts_terms(query_text):
+    """Each whitespace-separated word as a quoted FTS5 string, so punctuation is
+    searched as text, not parsed as query syntax. Words are ANDed."""
+    return ' '.join('"%s"' % w.replace('"', '""') for w in query_text.split())
+
+
 def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None):
     """Full-text search. site_id and date_prefix (e.g. '2026-09') filter in SQL,
     before the limit, so a filtered search is not cut down to the top `limit` overall.
@@ -294,16 +300,23 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None):
              " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet"
              " FROM PageVersionsFTS" + page_join +
              " WHERE PageVersionsFTS MATCH ?" + filters + " ORDER BY bm25(PageVersionsFTS) LIMIT ?")
-        rows = cur.execute(q, (query_text, *params, limit)).fetchall()
+        try:
+            rows = cur.execute(q, (query_text, *params, limit)).fetchall()
+        except sqlite3.OperationalError:
+            # Not valid FTS5 syntax ("open-source", "$4", a URL, a lone quote).
+            # Search the words as plain terms instead of dropping to LIKE, which
+            # lost ranking and highlighting and needed the words side by side.
+            rows = cur.execute(q, (fts_terms(query_text), *params, limit)).fetchall()
         conn.close()
         return rows
     except Exception:
-        # fallback: basic LIKE search
+        # fallback when FTS5 is missing: basic LIKE search, with % and _ taken literally
+        like = '%' + query_text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
         rows = cur.execute("SELECT pv.id as page_version_id, pv.content_hash, substr(pv.content_text, 1, 200) as snippet,"
                            " pv.site_id, pv.archived_at, pv.page_id, p.url"
                            " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
-                           " WHERE pv.content_text LIKE ?" + filters + " LIMIT ?",
-                           (f'%{query_text}%', *params, limit)).fetchall()
+                           " WHERE pv.content_text LIKE ? ESCAPE '\\'" + filters + " LIMIT ?",
+                           (like, *params, limit)).fetchall()
         conn.close()
         return rows
 
