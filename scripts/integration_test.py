@@ -11,7 +11,11 @@ import os
 
 def check_otsd(base='http://127.0.0.1:8080'):
     print('Checking OTSD at', base)
-    r = requests.post(base + '/ots/submit', data=b'test-proof')
+    try:
+        r = requests.post(base + '/ots/submit', data=b'test-proof', timeout=10)
+    except Exception as e:
+        print('OTSD request failed', e)
+        return False
     if r.status_code not in (200,201):
         print('OTSD submit failed', r.status_code, r.text)
         return False
@@ -19,7 +23,7 @@ def check_otsd(base='http://127.0.0.1:8080'):
     if not pid:
         print('OTSD missing id')
         return False
-    pr = requests.get(base + '/ots/proof/' + pid)
+    pr = requests.get(base + '/ots/proof/' + pid, timeout=10)
     if pr.status_code != 200:
         print('Failed to fetch proof', pr.status_code)
         return False
@@ -29,7 +33,7 @@ def check_otsd(base='http://127.0.0.1:8080'):
 def check_ipfs(base='http://127.0.0.1:5001'):
     print('Checking IPFS API at', base)
     try:
-        r = requests.post(base + '/api/v0/version')
+        r = requests.post(base + '/api/v0/version', timeout=10)
     except Exception as e:
         print('IPFS request failed', e)
         return False
