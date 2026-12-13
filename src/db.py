@@ -154,6 +154,10 @@ def init_db():
         ''')
     except Exception:
         pass
+    # Every crawled page looks up its latest version, and the UI lists a site's
+    # pages, so both used to scan the whole table.
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page ON PageVersions(page_id, archived_at)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_pages_site ON Pages(site_id)")
     # crisis status table for emergency mode
     try:
         cur.executescript('''

@@ -21,6 +21,10 @@ Endpoints
   `site` and `date` filters.
   Query params: `q`, `page`, `per_page` (1 to 100, default 10), `site`, `date`.
 
+/page/<id> (GET)
+- Web UI: a page's stored versions, newest first, each linking to `/version/<id>`.
+  The site page links each page here. 404 if the id does not exist.
+
 /version/<id> (GET)
 - Web UI: one stored version of a page: its URL, when it was stored, the extracted
   text, its SHA-256 and whether it was signed, with links to the older and newer

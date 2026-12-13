@@ -76,7 +76,7 @@ SITE_TMPL = _page('Site', '''
 <h2>Pages</h2>
 <ul>
 {% for p in pages %}
-  <li>{{p.normalized_url}} — last archived: {{p.last_archived}} — versions: {{p.versions}}</li>
+  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived}} — versions: {{p.versions}}</li>
 {% endfor %}
 </ul>
 <p><a href="/">Back</a></p>
@@ -157,6 +157,7 @@ def site_view(site_id):
     cur = conn.cursor()
     site = cur.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
     if not site:
+        conn.close()
         abort(404)
     pages = cur.execute('SELECT p.id, p.normalized_url, p.last_archived, (SELECT COUNT(*) FROM PageVersions pv WHERE pv.page_id=p.id) as versions FROM Pages p WHERE p.site_id=?', (site_id,)).fetchall()
     conn.close()
@@ -169,6 +170,7 @@ def site_edit(site_id):
   cur = conn.cursor()
   site = cur.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
   if not site:
+    conn.close()
     abort(404)
   if request.method == 'POST':
     active = 1 if request.form.get('active') == 'on' else 0
@@ -274,6 +276,31 @@ VERSION_TMPL = _page('Page version', '''
 <p><small>SHA-256 {{v.content_hash}} — {{'signed' if v.signature else 'not signed'}}</small></p>
 <p><a href="/site/{{v.site_id}}">Back to site</a></p>
 ''')
+
+
+PAGE_TMPL = _page('Page history', '''
+<h1>{{page.url}}</h1>
+<p>{{versions|length}} stored version{{'' if versions|length == 1 else 's'}}, newest first.</p>
+<ul>
+{% for v in versions %}
+  <li><a href="/version/{{v.id}}">{{v.archived_at}}</a> — {{v.content_hash[:12]}}</li>
+{% endfor %}
+</ul>
+<p><a href="/site/{{page.site_id}}">Back to site</a></p>
+''')
+
+
+@app.route('/page/<int:page_id>')
+def page_view(page_id):
+    conn = db.get_conn()
+    cur = conn.cursor()
+    page = cur.execute('SELECT * FROM Pages WHERE id=?', (page_id,)).fetchone()
+    if not page:
+        conn.close()
+        abort(404)
+    versions = cur.execute('SELECT id, archived_at, content_hash FROM PageVersions WHERE page_id=? ORDER BY id DESC', (page_id,)).fetchall()
+    conn.close()
+    return render_template_string(PAGE_TMPL, page=page, versions=versions)
 
 
 @app.route('/version/<int:version_id>')

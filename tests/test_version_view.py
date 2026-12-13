@@ -60,3 +60,23 @@ def test_paging_links_keep_filters_and_empty_search_says_so():
     assert 'site=%d&' % site_id in next_link and 'date=2026-04&' in next_link and 'page=2' in next_link
     body = client.get('/search?q=NothingMatchesThisWord').get_data(as_text=True)
     assert 'No results for' in body
+
+
+def test_page_history_lists_versions_newest_first():
+    site_id = _site('https://history.example')
+    page_id = db.upsert_page(site_id, 'https://history.example/a', 'https://history.example/a')
+    v1 = _version(site_id, page_id, 'one', '2026-06-01T00:00:00')
+    v2 = _version(site_id, page_id, 'two', '2026-06-02T00:00:00')
+    client = app.test_client()
+    body = client.get('/page/%d' % page_id).get_data(as_text=True)
+    assert body.index('href="/version/%d"' % v2) < body.index('href="/version/%d"' % v1)
+    assert 'href="/page/%d"' % page_id in client.get('/site/%d' % site_id).get_data(as_text=True)
+    assert client.get('/page/999999').status_code == 404
+
+
+def test_latest_version_lookup_uses_an_index():
+    conn = db.get_conn()
+    plan = ' '.join(str(tuple(r)) for r in conn.execute(
+        'EXPLAIN QUERY PLAN SELECT * FROM PageVersions WHERE page_id=? ORDER BY archived_at DESC LIMIT 1', (1,)))
+    conn.close()
+    assert 'USING INDEX' in plan

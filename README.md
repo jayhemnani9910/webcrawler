@@ -49,6 +49,7 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 | `/site/<id>` | Pages of a site and how many versions each has |
 | `/site/<id>/edit` | Turn a site on or off, set its user agent and crawl delay |
 | `/search` | Search with site and month facets, paginated; each hit names its page and links to the stored version |
+| `/page/<id>` | A page's stored versions, newest first |
 | `/version/<id>` | One stored version of a page, with links to the older and newer one |
 | `/api/search?q=` | Same search as JSON |
 | `/health` | `{"status": "ok"}` when the database answers |
