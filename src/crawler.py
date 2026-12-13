@@ -267,8 +267,13 @@ class SiteWatcher:
             if status == 200 and body:
                 links = extract_internal_links(body, root, urlparse(root).netloc, limit=30)
                 candidates.update(links)
+            elif status not in (200, 304):
+                # An unreachable homepage is a failed check too, or a site with
+                # no known pages reported 'ok' while nothing could be fetched.
+                logger.info('Homepage %s answered %s', root, status)
+                counts['failed'] += 1
         except Exception:
-            pass
+            counts['failed'] += 1
         # upsert pages
         for u in candidates:
             norm = utils.normalize_url(u, urlparse(root).netloc)
