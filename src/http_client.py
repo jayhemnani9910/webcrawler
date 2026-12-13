@@ -5,10 +5,30 @@ from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+# Bodies larger than this are not read. A page that size is almost always a
+# misdetected download, and the whole body used to be held in memory.
+MAX_BODY_BYTES = 5_000_000
+# Statuses worth another try: rate limited, or a gateway that may recover.
+RETRY_STATUSES = (429, 502, 503, 504)
+
+
+def _is_text_type(content_type: str) -> bool:
+    return not content_type or 'html' in content_type or 'xml' in content_type or content_type.startswith('text/')
+
+
+def _retry_wait(r, attempt: int) -> float:
+    try:
+        return min(float(r.headers.get('Retry-After', '')), 60.0)
+    except ValueError:
+        return 1 + attempt
+
+
 def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_modified: Optional[str]=None, retries: int=3, timeout: int=15) -> Tuple[int, dict, str]:
     """Perform GET with optional conditional headers and retries. Returns (status_code, resp_headers, text_or_empty).
 
-    If 304 Not Modified returned, text will be empty.
+    If 304 Not Modified returned, text will be empty. The body is streamed: it is
+    not read at all for non-text content types, and not past MAX_BODY_BYTES (the
+    text is then empty). 429 and 502-504 are retried like connection errors.
     """
     hdrs = headers.copy() if headers else {}
     if etag:
@@ -18,13 +38,30 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
     last_exc = None
     for attempt in range(retries):
         try:
-            r = requests.get(url, headers=hdrs, timeout=timeout)
-            if 'charset' not in r.headers.get('content-type', '').lower():
-                # requests falls back to ISO-8859-1 for any text/* response whose
-                # Content-Type declares no charset, so a UTF-8 page comes back as
-                # mojibake. Sniff the body instead when the server did not say.
-                r.encoding = r.apparent_encoding or r.encoding
-            return r.status_code, r.headers, (r.text if r.status_code != 304 else '')
+            r = requests.get(url, headers=hdrs, timeout=timeout, stream=True)
+            with r:
+                if r.status_code in RETRY_STATUSES and attempt < retries - 1:
+                    wait = _retry_wait(r, attempt)
+                    logger.warning('GET %s answered %s (attempt %s), retrying in %ss', url, r.status_code, attempt+1, wait)
+                    time.sleep(wait)
+                    continue
+                content_type = r.headers.get('content-type', '').lower()
+                if r.status_code == 304 or not _is_text_type(content_type):
+                    return r.status_code, r.headers, ''
+                body = bytearray()
+                for chunk in r.iter_content(64 * 1024):
+                    body += chunk
+                    if len(body) > MAX_BODY_BYTES:
+                        logger.warning('GET %s: body over %s bytes, not read', url, MAX_BODY_BYTES)
+                        return r.status_code, r.headers, ''
+                # Hand the bytes back to requests so .text keeps its decoding rules.
+                r._content = bytes(body)
+                if 'charset' not in content_type:
+                    # requests falls back to ISO-8859-1 for any text/* response whose
+                    # Content-Type declares no charset, so a UTF-8 page comes back as
+                    # mojibake. Sniff the body instead when the server did not say.
+                    r.encoding = r.apparent_encoding or r.encoding
+                return r.status_code, r.headers, r.text
         except Exception as e:
             last_exc = e
             logger.warning('GET %s failed (attempt %s): %s', url, attempt+1, e)
