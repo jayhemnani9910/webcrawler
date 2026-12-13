@@ -280,12 +280,10 @@ def fts_terms(query_text):
     return ' '.join('"%s"' % w.replace('"', '""') for w in query_text.split())
 
 
-def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None):
-    """Full-text search. site_id and date_prefix (e.g. '2026-09') filter in SQL,
-    before the limit, so a filtered search is not cut down to the top `limit` overall.
-    Each row also carries the page's url and page_id."""
-    conn = get_conn()
-    cur = conn.cursor()
+def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_select, like_tail, tail_params=()):
+    """Run one search query shape. site_id and date_prefix (e.g. '2026-09') filter
+    in SQL, before any limit. Falls back from FTS5 syntax to quoted words, and to
+    LIKE when FTS5 is missing."""
     filters, params = '', []
     if site_id is not None:
         filters += ' AND pv.site_id = ?'
@@ -293,32 +291,56 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None):
     if date_prefix:
         filters += ' AND pv.archived_at LIKE ?'
         params.append(date_prefix + '%')
-    page_join = ' JOIN PageVersions pv ON pv.id = PageVersionsFTS.page_version_id LEFT JOIN Pages p ON p.id = pv.page_id'
     try:
-        # use bm25 ranking if available; return site_id and archived_at for faceting
-        q = ("SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
-             " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet"
-             " FROM PageVersionsFTS" + page_join +
-             " WHERE PageVersionsFTS MATCH ?" + filters + " ORDER BY bm25(PageVersionsFTS) LIMIT ?")
+        q = (fts_select + " FROM PageVersionsFTS"
+             " JOIN PageVersions pv ON pv.id = PageVersionsFTS.page_version_id LEFT JOIN Pages p ON p.id = pv.page_id"
+             " WHERE PageVersionsFTS MATCH ?" + filters + fts_tail)
         try:
-            rows = cur.execute(q, (query_text, *params, limit)).fetchall()
+            return cur.execute(q, (query_text, *params, *tail_params)).fetchall()
         except sqlite3.OperationalError:
             # Not valid FTS5 syntax ("open-source", "$4", a URL, a lone quote).
             # Search the words as plain terms instead of dropping to LIKE, which
             # lost ranking and highlighting and needed the words side by side.
-            rows = cur.execute(q, (fts_terms(query_text), *params, limit)).fetchall()
-        conn.close()
-        return rows
+            return cur.execute(q, (fts_terms(query_text), *params, *tail_params)).fetchall()
     except Exception:
         # fallback when FTS5 is missing: basic LIKE search, with % and _ taken literally
         like = '%' + query_text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-        rows = cur.execute("SELECT pv.id as page_version_id, pv.content_hash, substr(pv.content_text, 1, 200) as snippet,"
-                           " pv.site_id, pv.archived_at, pv.page_id, p.url"
-                           " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
-                           " WHERE pv.content_text LIKE ? ESCAPE '\\'" + filters + " LIMIT ?",
-                           (like, *params, limit)).fetchall()
-        conn.close()
-        return rows
+        q = (like_select + " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
+             " WHERE pv.content_text LIKE ? ESCAPE '\\'" + filters + like_tail)
+        return cur.execute(q, (like, *params, *tail_params)).fetchall()
+
+
+def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, offset=0):
+    """Full-text search, best match first. Each row carries page_version_id,
+    content_hash, site_id, archived_at, page_id, url and a snippet with the
+    matches in <b>."""
+    conn = get_conn()
+    rows = _search(
+        conn.cursor(), query_text, site_id, date_prefix,
+        "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
+        " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet",
+        " ORDER BY bm25(PageVersionsFTS) LIMIT ? OFFSET ?",
+        "SELECT pv.id as page_version_id, pv.content_hash, substr(pv.content_text, 1, 200) as snippet,"
+        " pv.site_id, pv.archived_at, pv.page_id, p.url",
+        " ORDER BY pv.id LIMIT ? OFFSET ?",
+        (limit, offset))
+    conn.close()
+    return rows
+
+
+def search_counts(query_text, site_id=None, date_prefix=None):
+    """(total, {site_id: n}, {'yyyy-mm': n}) over every match, for the result
+    count and the facets; the web UI used to count only the first 200 rows."""
+    conn = get_conn()
+    group = " GROUP BY pv.site_id, ym"
+    select = "SELECT pv.site_id, substr(pv.archived_at, 1, 7) AS ym, COUNT(*) AS n"
+    rows = _search(conn.cursor(), query_text, site_id, date_prefix, select, group, select, group)
+    conn.close()
+    sites, months = {}, {}
+    for r in rows:
+        sites[r['site_id']] = sites.get(r['site_id'], 0) + r['n']
+        months[r['ym'] or 'unknown'] = months.get(r['ym'] or 'unknown', 0) + r['n']
+    return sum(r['n'] for r in rows), sites, months
 
 def latest_page_version(page_id):
     conn = get_conn()

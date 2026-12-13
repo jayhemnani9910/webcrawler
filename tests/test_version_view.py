@@ -80,3 +80,18 @@ def test_latest_version_lookup_uses_an_index():
         'EXPLAIN QUERY PLAN SELECT * FROM PageVersions WHERE page_id=? ORDER BY archived_at DESC LIMIT 1', (1,)))
     conn.close()
     assert 'USING INDEX' in plan
+
+
+def test_search_counts_and_pages_cover_every_match():
+    """The route fetched 200 rows and counted those, so 201 matches showed
+    'Results (200)' and the last page was empty."""
+    site_id = _site('https://many.example')
+    page_id = db.upsert_page(site_id, 'https://many.example/p', 'https://many.example/p')
+    for i in range(201):
+        _version(site_id, page_id, 'ManyMatchMarker number %d' % i, '2026-07-01T00:00:%02d.%03d' % (i % 60, i))
+    client = app.test_client()
+    body = client.get('/search?q=ManyMatchMarker&per_page=100').get_data(as_text=True)
+    assert 'Results (201)' in body
+    assert '(201)</li>' in body.replace('\n', '')  # site facet counts all of them
+    body = client.get('/search?q=ManyMatchMarker&per_page=100&page=3').get_data(as_text=True)
+    assert body.count('href="/version/') == 1 and 'No results' not in body

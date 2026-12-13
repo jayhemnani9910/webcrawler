@@ -99,10 +99,10 @@ SEARCH_TMPL = _page('Search', '''
   <input name="q" value="{{q or ''}}">
   <input type="submit" value="Search">
 </form>
-{% if q and not results %}
+{% if q and not total %}
   <p>No results for "{{q}}".</p>
 {% endif %}
-{% if results %}
+{% if total %}
   <h2>Results ({{total}})</h2>
   <div class="facets">
     <div style="min-width:160px">
@@ -227,46 +227,34 @@ def search():
       site_id = int(site_filter) if site_filter else None
     except ValueError:
       site_id = None
-    # Filters go into the SQL, before the 200-row cap, not after it.
-    rows = db.search_page_versions(q, limit=200, site_id=site_id, date_prefix=date_filter or None)
-    # convert sqlite rows to dict-like
+    # Total, facets and the page shown all come from SQL over every match.
+    # They used to be counted in Python over the first 200 rows only.
+    total, site_facets, date_facets = db.search_counts(q, site_id=site_id, date_prefix=date_filter or None)
+    rows = db.search_page_versions(q, limit=per_page, offset=(page - 1) * per_page,
+                                   site_id=site_id, date_prefix=date_filter or None)
     for r in rows:
       results.append({
         'page_version_id': r['page_version_id'],
         'content_hash': r['content_hash'],
-        'site_id': r['site_id'] if 'site_id' in r.keys() else None,
-        'archived_at': r['archived_at'] if 'archived_at' in r.keys() else None,
-        'snippet': _snippet_html(r['snippet'] if 'snippet' in r.keys() else ''),
+        'site_id': r['site_id'],
+        'archived_at': r['archived_at'],
+        'snippet': _snippet_html(r['snippet']),
         'url': r['url'],
       })
-  total = len(results)
-  # pagination slice
-  start = (page-1) * per_page
-  end = start + per_page
-  paged = results[start:end]
-  # compute simple facets and map site ids to normalized_root for display
-  site_facets = {}
-  date_facets = {}
+  else:
+    total, site_facets, date_facets = 0, {}, {}
+  # map site ids to normalized_root for display
   site_names = {}
-  if results:
+  if total:
     conn = db.get_conn()
-    cur = conn.cursor()
-    srows = cur.execute('SELECT id, normalized_root FROM Sites').fetchall()
-    for s in srows:
+    for s in conn.execute('SELECT id, normalized_root FROM Sites').fetchall():
       site_names[s['id']] = s['normalized_root']
     conn.close()
-  # Facets count the whole result set, not just the page shown.
-  for r in results:
-    sid = r.get('site_id')
-    site_facets[sid] = site_facets.get(sid, 0) + 1
-    dt = r.get('archived_at') or ''
-    ym = dt[:7] if dt else 'unknown'
-    date_facets[ym] = date_facets.get(ym, 0) + 1
   # Paging links keep the active site and month filters.
   filter_qs = ''
   if q:
     filter_qs = ''.join('&%s=%s' % (k, quote(request.args[k])) for k in ('site', 'date') if request.args.get(k))
-  return render_template_string(SEARCH_TMPL, q=q, results=paged, site_facets=site_facets, date_facets=date_facets, site_names=site_names, page=page, per_page=per_page, total=total, filter_qs=filter_qs)
+  return render_template_string(SEARCH_TMPL, q=q, results=results, site_facets=site_facets, date_facets=date_facets, site_names=site_names, page=page, per_page=per_page, total=total, filter_qs=filter_qs)
 
 
 VERSION_TMPL = _page('Page version', '''
