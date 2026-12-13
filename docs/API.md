@@ -5,7 +5,8 @@ Endpoints
 ---------
 
 / (GET)
-- Web UI: lists watched sites with page counts and last-crawled time.
+- Web UI: lists watched sites with page counts, last-crawled time and the last
+  crawl's status: ok, partial (some pages failed) or error (every page failed).
 
 /site/<id> (GET)
 - Web UI: lists pages for a site.

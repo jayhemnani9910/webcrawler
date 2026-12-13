@@ -64,7 +64,7 @@ INDEX_TMPL = _page('Watched sites', '''
 <h1>Watched sites</h1>
 <ul>
 {% for s in sites %}
-  <li><a href="/site/{{s.id}}">{{s.normalized_root}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled}} — <a href="/site/{{s.id}}/edit">edit</a></li>
+  <li><a href="/site/{{s.id}}">{{s.normalized_root}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled or 'never'}} — status: {{s.status or 'ok'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
 {% endfor %}
 </ul>
 ''')
@@ -142,7 +142,7 @@ SEARCH_TMPL = _page('Search', '''
 def index():
     conn = db.get_conn()
     cur = conn.cursor()
-    sites = cur.execute('SELECT s.id, s.normalized_root, s.last_crawled, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
+    sites = cur.execute('SELECT s.id, s.normalized_root, s.last_crawled, s.status, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
     conn.close()
     return render_template_string(INDEX_TMPL, sites=sites)
 

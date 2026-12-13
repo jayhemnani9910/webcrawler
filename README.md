@@ -17,7 +17,7 @@ In the GIF I crawled a three-page test site on localhost, changed a price on the
 ```bash
 python -m src.main add-site https://example.com   # find pages from the sitemap and homepage links
 python -m src.main run                            # crawl now, then every 2 hours (Ctrl-C to stop)
-python -m src.main status                         # sites, page counts, last crawl
+python -m src.main status                         # sites, page counts, last crawl, ok/partial/error
 python -m src.main search "query"                 # full-text search over every stored version
 python -m src.main web                            # web UI on http://127.0.0.1:1212
 ```

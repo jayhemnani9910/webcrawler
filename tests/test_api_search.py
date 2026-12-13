@@ -42,3 +42,13 @@ def test_search_paging_params_are_bounded():
     assert 'Next' not in body and 'PagingBoundMarker' in body
     body = client.get('/search?q=PagingBoundMarker&page=-3').get_data(as_text=True)
     assert 'Page 1 ' in body and 'PagingBoundMarker' in body
+
+
+def test_index_shows_site_status():
+    site_id = db.add_site('https://status.example', 'https://status.example')
+    conn = db.get_conn()
+    conn.execute("UPDATE Sites SET status='error' WHERE id=?", (site_id,))
+    conn.commit()
+    conn.close()
+    body = app.test_client().get('/').get_data(as_text=True)
+    assert 'https://status.example' in body and 'status: error' in body

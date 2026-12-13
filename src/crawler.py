@@ -76,6 +76,15 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
 
 logger = logging.getLogger(__name__)
 
+
+def crawl_status(counts):
+    """'ok' when no page failed, 'error' when pages failed and none was read,
+    'partial' when some were read and some failed."""
+    if not counts['failed']:
+        return 'ok'
+    return 'partial' if counts['fetched'] else 'error'
+
+
 class SiteWatcher:
     def __init__(self):
         db.init_db()
@@ -146,6 +155,9 @@ class SiteWatcher:
         return site_id
 
     def crawl_site(self, site_row):
+        """Crawl one site. Returns {'fetched': n, 'failed': n}: pages whose content
+        was read (changed or not), and pages that could not be read at all."""
+        counts = {'fetched': 0, 'failed': 0}
         root = site_row['normalized_root']
         site_id = site_row['id']
         # load robots and crawl_delay
@@ -180,10 +192,10 @@ class SiteWatcher:
                 try:
                     if _HAS_REPPY:
                         if not parser.allowed(root, ua):
-                            return
+                            return counts
                     else:
                         if not parser.can_fetch(ua, root):
-                            return
+                            return counts
                 except Exception:
                     # if robots checking fails, be conservative and proceed
                     pass
@@ -261,16 +273,20 @@ class SiteWatcher:
                     html = body
                 elif status == 304:
                     # not modified
+                    counts['fetched'] += 1
                     db.mark_page_archived(page_id, archived_at)
                     continue
                 else:
-                    logger.info('No archived HTML and live fetch failed for %s, skipping', url)
+                    logger.info('No archived HTML and live fetch failed for %s (status %s), skipping', url, status)
+                    counts['failed'] += 1
                     continue
             try:
                 text = utils.extract_readable_text(html)
             except Exception as e:
                 logger.exception('Failed to extract readable text for %s: %s', url, e)
+                counts['failed'] += 1
                 continue
+            counts['fetched'] += 1
             h = utils.hash_text(text)
             images = utils.extract_image_urls(html, url)
             last_ver = db.latest_page_version(page_id)
@@ -324,6 +340,7 @@ class SiteWatcher:
                 db.insert_change(last_ver['id'], new_vid, added, removed, new_images)
             db.mark_page_archived(page_id, archived_at)
             time.sleep(1)
+        return counts
 
     def run_cycle(self):
         conn = db.get_conn()
@@ -331,8 +348,17 @@ class SiteWatcher:
         sites = cur.execute("SELECT * FROM Sites WHERE active=1").fetchall()
         for s in sites:
             try:
-                self.crawl_site(s)
-                cur.execute("UPDATE Sites SET last_crawled=?, status='ok' WHERE id=?", (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), s['id']))
+                counts = self.crawl_site(s)
+                status = crawl_status(counts)
+                logger.info('Crawled site id=%s: %s pages read, %s failed, status=%s',
+                            s['id'], counts['fetched'], counts['failed'], status)
+                if status == 'error':
+                    # Every page failed: keep last_crawled at the last crawl that read
+                    # something, so it does not claim a check that never happened.
+                    cur.execute("UPDATE Sites SET status=? WHERE id=?", (status, s['id']))
+                else:
+                    cur.execute("UPDATE Sites SET last_crawled=?, status=? WHERE id=?",
+                                (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), status, s['id']))
                 conn.commit()
             except Exception:
                 # Without this the only trace of a failed crawl is status='error'

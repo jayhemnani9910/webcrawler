@@ -110,3 +110,41 @@ def test_robots_disallowed_page_is_not_fetched(site):
     site.pages = {site.root: (200, '<html></html>'), p: (200, _page('secret'))}
     site.crawl()
     assert _versions(site.id, p) == []
+
+
+def test_crawl_status_from_counts():
+    assert crawler.crawl_status({'fetched': 3, 'failed': 0}) == 'ok'
+    assert crawler.crawl_status({'fetched': 0, 'failed': 0}) == 'ok'
+    assert crawler.crawl_status({'fetched': 2, 'failed': 1}) == 'partial'
+    assert crawler.crawl_status({'fetched': 0, 'failed': 2}) == 'error'
+
+
+def _site_row(site_id):
+    conn = db.get_conn()
+    row = conn.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
+    conn.close()
+    return row
+
+
+def test_run_cycle_marks_a_site_whose_pages_all_fail(site):
+    """It used to write status='ok' and a new last_crawled even when every
+    fetch failed, so a broken watch looked the same as a quiet site."""
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('works at first'))}
+    conn = db.get_conn()
+    others = [r[0] for r in conn.execute('SELECT id FROM Sites WHERE active=1 AND id!=?', (site.id,))]
+    conn.execute('UPDATE Sites SET active=0 WHERE id!=?', (site.id,))
+    conn.commit()
+    try:
+        crawler.SiteWatcher().run_cycle()
+        first = _site_row(site.id)
+        assert first['status'] == 'ok' and first['last_crawled']
+        site.pages[a] = (503, '')
+        crawler.SiteWatcher().run_cycle()
+        after = _site_row(site.id)
+        assert after['status'] == 'error'
+        assert after['last_crawled'] == first['last_crawled']
+    finally:
+        conn.executemany('UPDATE Sites SET active=1 WHERE id=?', [(i,) for i in others])
+        conn.commit()
+        conn.close()
