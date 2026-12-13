@@ -3,7 +3,7 @@ import logging
 from urllib.parse import urlparse, urljoin
 from bs4 import BeautifulSoup
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 try:
     from reppy.robots import Robots as ReppyRobots
@@ -232,7 +232,7 @@ class SiteWatcher:
                 meta = {}
             self._last_request_time[site_id] = time.time()
             # best-effort: get archived time
-            archived_at = datetime.utcnow().isoformat()
+            archived_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             # try to locate HTML inside ArchiveBox output if metadata contains path
             # fallback: fetch live content (less ideal)
             html = ''
@@ -332,7 +332,7 @@ class SiteWatcher:
         for s in sites:
             try:
                 self.crawl_site(s)
-                cur.execute("UPDATE Sites SET last_crawled=?, status='ok' WHERE id=?", (datetime.utcnow().isoformat(), s['id']))
+                cur.execute("UPDATE Sites SET last_crawled=?, status='ok' WHERE id=?", (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), s['id']))
                 conn.commit()
             except Exception:
                 # Without this the only trace of a failed crawl is status='error'

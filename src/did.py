@@ -4,7 +4,7 @@ This module produces simple DID documents and verification helpers using
 Ed25519 keys (via src/crypto_asym.py) or a KMS provider. It is a minimal
 scaffold; production DID methods require formal method spec adherence.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from .crypto_asym import get_public_key_bytes
 
 
@@ -24,7 +24,7 @@ def create_did_from_key(key_id: str) -> dict:
             'controller': did,
             'publicKeyBase58': pub.hex()
         }],
-        'created': datetime.utcnow().isoformat()
+        'created': datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
     }
     return doc
 

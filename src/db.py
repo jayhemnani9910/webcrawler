@@ -2,7 +2,7 @@ import sqlite3
 import json
 import os
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 # .env.prod.example, install_service.sh and scripts/backup_db.sh all set or
 # honour WPS_DB_PATH, but this module used to hardcode the repo-root path and
@@ -268,6 +268,6 @@ def insert_change(old_vid, new_vid, added_text, removed_text, new_image_urls):
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("INSERT INTO Changes (page_version_old_id, page_version_new_id, added_text, removed_text, new_image_urls, detected_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (old_vid, new_vid, added_text, removed_text, json.dumps(new_image_urls), datetime.utcnow().isoformat()))
+                (old_vid, new_vid, added_text, removed_text, json.dumps(new_image_urls), datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
     conn.commit()
     conn.close()
