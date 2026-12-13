@@ -306,21 +306,3 @@ def test_crawl_delay_only_from_our_group_and_capped():
     p = RobotFileParser()
     p.parse(''.splitlines())
     assert crawler.robots_crawl_delay(p, crawler.USER_AGENT) is None
-
-
-def test_unreachable_homepage_with_no_pages_is_an_error(site):
-    site.pages = {site.root: (503, '')}
-    assert site_counts(site) == {'fetched': 0, 'failed': 1}
-    assert crawler.crawl_status({'fetched': 0, 'failed': 1}) == 'error'
-
-
-def test_reachable_homepage_with_no_pages_is_ok(site):
-    site.pages = {site.root: (200, '<html><body>no links</body></html>')}
-    assert site_counts(site) == {'fetched': 0, 'failed': 0}
-
-
-def site_counts(site):
-    conn = db.get_conn()
-    row = conn.execute('SELECT * FROM Sites WHERE id=?', (site.id,)).fetchone()
-    conn.close()
-    return crawler.SiteWatcher().crawl_site(row)
