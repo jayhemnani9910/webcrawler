@@ -79,7 +79,7 @@ def test_latest_version_lookup_uses_an_index():
     plan = ' '.join(str(tuple(r)) for r in conn.execute(
         'EXPLAIN QUERY PLAN SELECT * FROM PageVersions WHERE page_id=? ORDER BY archived_at DESC LIMIT 1', (1,)))
     conn.close()
-    assert 'USING INDEX' in plan
+    assert 'idx_pageversions_page' in plan
 
 
 def test_search_counts_and_pages_cover_every_match():

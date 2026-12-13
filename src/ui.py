@@ -412,9 +412,9 @@ def api_search():
     out.append({
       'page_version_id': r['page_version_id'],
       'content_hash': r['content_hash'],
-      'site_id': r['site_id'] if 'site_id' in r.keys() else None,
-      'archived_at': r['archived_at'] if 'archived_at' in r.keys() else None,
-      'snippet': r['snippet'] if 'snippet' in r.keys() else '',
+      'site_id': r['site_id'],
+      'archived_at': r['archived_at'],
+      'snippet': r['snippet'],
       'page_id': r['page_id'],
       'url': r['url'],
     })

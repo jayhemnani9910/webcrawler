@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from src import anchor, anchor_ots
 
 
@@ -9,4 +11,4 @@ def test_local_anchor_writes_one_file(monkeypatch, tmp_path):
     monkeypatch.setattr(anchor, 'ANCHOR_DIR', tmp_path)
     witness, proof_path = anchor.anchor_hash('ab' * 32)
     assert witness is None
-    assert [p.name for p in tmp_path.iterdir()] == [proof_path.rsplit('/', 1)[1]]
+    assert [p.name for p in tmp_path.iterdir()] == [Path(proof_path).name]
