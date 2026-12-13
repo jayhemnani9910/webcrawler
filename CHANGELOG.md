@@ -9,16 +9,34 @@ There are no tagged releases yet.
 ### Added
 - MIT license file. The README already said MIT.
 - `.env.example` listing every environment variable the code reads.
-- `ruff check .` in CI, and a test run on Python 3.10 and 3.11.
+- `ruff check .` in CI, and a test run on Python 3.10 to 3.14.
 - CONTRIBUTING.md, issue templates and a pull request template.
 - Demo GIF of the web UI.
+- `/version/<id>` shows one saved version; `/page/<id>` lists every version of a page. Search hits link to both.
+- Sitemap index files are followed (up to 20 sitemaps, 500 pages).
+- `WPS_WEBHOOK_URL`: each detected change is POSTed there as JSON.
+- Each site shows how its last crawl went: ok, partial or error.
 
 ### Changed
 - README rewritten around what the code does today.
 - `.gitignore` covers all `.env*` files, `anchors/` and `archivebox_data/`.
+- Search pages in SQL, best match first, with totals and facets counted in SQL. `page` and `per_page` are checked.
+- Pages store their own ETag and Last-Modified, so conditional GETs use what the server sent.
+- robots.txt is read again on every crawl; its Crawl-delay is used when larger than the site's.
+- HTTP bodies are streamed and capped at 5 MB; 429 and 502 to 504 are retried, honoring Retry-After up to 60 seconds.
+- Non-HTML responses are not saved as versions.
+- Crawls without ArchiveBox installed no longer wait on it (about 50 s to 7 s on the test site).
+- pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
 - Unused imports and other hits from ruff's default rules.
+- The proof upgrader checks the stamp on the OTSD server, not the local copy, so proofs can finally verify.
+- Merkle deltas are signed with the same key path as everything else, KMS included.
+- A version and its change record are written in one transaction.
+- A user agent with control or non-Latin-1 characters is refused (400) instead of breaking every fetch.
+- Saved robots rules are kept when robots.txt answers 429 or 5xx.
+- Search with FTS5 syntax characters retries the words as plain terms.
+- `datetime.utcnow()` replaced; the test suite no longer writes keys into the checkout.
 
 ## 2026-10-07
 
