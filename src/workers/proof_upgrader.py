@@ -34,17 +34,20 @@ def run_once(anchor_dir: Path = Path('anchors')):
                 conn.commit()
                 logger.warning('PageVersion id=%s has no OTS witness; marking proof_verified=-1 (failed) instead of retrying forever', vid)
                 continue
-            # try verify first
-            ok = verify_ots(ppath)
+            # Verify and upgrade the stamp itself, not the local copy at proof_path.
+            # The OTSD server only accepts paths in its own data dir, and `ots verify`
+            # needs the stamped file next to the .ots, which the copy does not have.
+            witness = r['witness_tx_id']
+            ok = verify_ots(witness)
             if ok:
                 cur.execute('UPDATE PageVersions SET proof_verified=1 WHERE id=?', (vid,))
                 conn.commit()
                 logger.info('Verified proof for PageVersion id=%s', vid)
                 continue
             # attempt upgrade then re-verify
-            upgraded = upgrade_ots(ppath)
+            upgraded = upgrade_ots(witness)
             if upgraded:
-                ok = verify_ots(ppath)
+                ok = verify_ots(witness)
                 if ok:
                     cur.execute('UPDATE PageVersions SET proof_verified=1 WHERE id=?', (vid,))
                     conn.commit()
