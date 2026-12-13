@@ -54,6 +54,7 @@ secrets/
 
 # Runtime output
 anchors/
+backups/
 archivebox_data/
 .ruff_cache/
 
