@@ -25,8 +25,9 @@ def site(monkeypatch):
     s.pages = {}
 
     def fake_get(url, headers=None, etag=None, last_modified=None, retries=3, timeout=15):
-        status, html = s.pages.get(url, (404, ''))
-        return status, {}, html
+        status, html = s.pages.get(url, (404, ''))[:2]
+        content_type = s.pages.get(url, (0, '', 'text/html'))[2:] or ('text/html; charset=utf-8',)
+        return status, {'content-type': content_type[0]}, html
 
     monkeypatch.setattr(crawler, 'http_get', fake_get)
     monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url: [u for u in s.pages if u != root])
@@ -203,3 +204,13 @@ def test_failing_webhook_does_not_fail_the_crawl(site, monkeypatch):
     site.pages[a] = (200, _page('version two text'))
     site.crawl()
     assert len(_versions(site.id, a)) == 2 and len(_changes(site.id)) == 1
+
+
+def test_non_html_responses_are_not_stored(site):
+    pdf, txt = site.root + '/menu.pdf', site.root + '/notes.txt'
+    site.pages = {site.root: (200, '<html></html>'),
+                  pdf: (200, '%PDF-1.7 binary junk that is not a page', 'application/pdf'),
+                  txt: (200, 'plain text notes that are worth keeping', 'text/plain; charset=utf-8')}
+    site.crawl()
+    assert _versions(site.id, pdf) == []
+    assert len(_versions(site.id, txt)) == 1

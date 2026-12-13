@@ -35,7 +35,7 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 1. `add-site` reads `robots.txt`, `/sitemap.xml` and `/sitemap_index.xml` (following a sitemap index to its child sitemaps, up to 20 sitemaps and 500 pages), and up to 30 same-site links from the homepage. Links to `/login`, `/admin`, `/signup` and `/search` are skipped.
 2. Each crawl asks ArchiveBox (`archivebox add`) to snapshot the page and reads the HTML back from its index. If ArchiveBox isn't installed or has nothing, it fetches the page directly with `If-Modified-Since`.
 3. Pages that `robots.txt` disallows are skipped, and page fetches wait out the site's `Crawl-delay` (1 second if none).
-4. readability-lxml pulls out the main text, and the text is hashed with SHA-256. Same hash as last time means no new version.
+4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. readability-lxml pulls out the main text, and the text is hashed with SHA-256. Same hash as last time means no new version.
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
 6. Each version is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured, and gets a Merkle root over the previous and current hash.
 7. The hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file is written to `anchors/`.

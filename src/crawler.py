@@ -115,6 +115,11 @@ def notify_change(change):
         logger.warning('Webhook %s failed for %s: %s', url, change['page_url'], e)
 
 
+def is_text_page(content_type):
+    """True for HTML and plain text responses, the ones worth versioning."""
+    return 'html' in content_type or content_type.startswith('text/plain')
+
+
 def crawl_status(counts):
     """'ok' when no page failed, 'error' when pages failed and none was read,
     'partial' when some were read and some failed."""
@@ -310,6 +315,13 @@ class SiteWatcher:
                 self._maybe_sleep(site_id, crawl_delay)
                 status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, last_modified=lm, retries=2)
                 self._last_request_time[site_id] = time.time()
+                content_type = (resp_headers.get('content-type') or '').lower()
+                if status == 200 and content_type and not is_text_page(content_type):
+                    # A linked PDF, image or zip: its bytes decoded as text are
+                    # not a page, and storing them made junk versions.
+                    logger.info('Skipping %s: content type %s is not a web page', url, content_type)
+                    db.mark_page_archived(page_id, archived_at)
+                    continue
                 if status == 200 and body:
                     html = body
                 elif status == 304:
