@@ -60,5 +60,16 @@ def test_site_edit_rejects_a_user_agent_that_breaks_requests():
     for bad in ('bot\r\nX-Evil: 1', 'bot ☃'):
         r = client.post('/site/%d/edit' % site_id, data={'active': 'on', 'user_agent': bad, 'crawl_delay': '1'})
         assert r.status_code == 400
-    r = client.post('/site/%d/edit' % site_id, data={'active': 'on', 'user_agent': 'MyBot/1.0 (+https://x.test)', 'crawl_delay': '1'})
+    r = client.post('/site/%d/edit' % site_id, data={'active': 'on', 'user_agent': '  MyBot/1.0 (+https://x.test) ', 'crawl_delay': '1'})
     assert r.status_code == 302
+    conn = db.get_conn()
+    assert conn.execute('SELECT user_agent FROM Sites WHERE id=?', (site_id,)).fetchone()[0] == 'MyBot/1.0 (+https://x.test)'
+    conn.close()
+
+
+def test_search_survives_huge_page_and_blank_query():
+    client = app.test_client()
+    assert client.get('/search?q=anything&page=99999999999999999999').status_code == 200
+    body = client.get('/search?q=%20%20').get_data(as_text=True)
+    assert 'Results (' not in body and 'No results' not in body
+    assert client.get('/api/search?q=%20').get_json() == {'results': []}

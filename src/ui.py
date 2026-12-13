@@ -174,7 +174,8 @@ def site_edit(site_id):
     abort(404)
   if request.method == 'POST':
     active = 1 if request.form.get('active') == 'on' else 0
-    user_agent = request.form.get('user_agent') or None
+    # Leading or trailing spaces also make requests reject the header.
+    user_agent = (request.form.get('user_agent') or '').strip() or None
     # It goes out as an HTTP header: a line break or a character outside
     # Latin-1 makes requests raise on every fetch for this site.
     if user_agent and not all(32 <= ord(c) < 256 and c != '\x7f' for c in user_agent):
@@ -214,8 +215,11 @@ def search():
     per_page = int(request.args.get('per_page') or 10)
   except ValueError:
     per_page = 10
-  page = max(page, 1)
+  # An offset past SQLite's integer range raised OverflowError (a 500).
+  page = min(max(page, 1), 10000)
   per_page = min(max(per_page, 1), 100)
+  # Whitespace only is no query; it used to fall through to a LIKE '% %' scan.
+  q = (q or '').strip() or None
   if q:
     # optional filters
     site_filter = request.args.get('site')
@@ -399,7 +403,7 @@ def admin_crisis_mode():
 
 @app.route('/api/search')
 def api_search():
-  q = request.args.get('q')
+  q = (request.args.get('q') or '').strip()
   if not q:
     return {'results': []}
   rows = db.search_page_versions(q, limit=100)
