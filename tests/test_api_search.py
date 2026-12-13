@@ -30,3 +30,15 @@ def test_api_search_query_returns_list():
     assert row['site_id'] == site_id
     assert row['archived_at'] == '2026-01-01T00:00:00'
     assert 'AnthropicApiSearchMarker' in row['snippet']
+
+def test_search_paging_params_are_bounded():
+    """per_page=0 made `page*per_page < total` always true, so Next never ended,
+    and a negative page sliced rows from the wrong end."""
+    site_id = db.add_site('https://paging.example', 'https://paging.example')
+    page_id = db.upsert_page(site_id, 'https://paging.example/', 'https://paging.example/')
+    db.insert_page_version(site_id, page_id, '2026-01-01T00:00:00', 'PagingBoundMarker text', 'p1', [])
+    client = app.test_client()
+    body = client.get('/search?q=PagingBoundMarker&per_page=0').get_data(as_text=True)
+    assert 'Next' not in body and 'PagingBoundMarker' in body
+    body = client.get('/search?q=PagingBoundMarker&page=-3').get_data(as_text=True)
+    assert 'Page 1 ' in body and 'PagingBoundMarker' in body

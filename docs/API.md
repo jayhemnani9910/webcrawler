@@ -16,7 +16,7 @@ Endpoints
 
 /search (GET)
 - Web UI: full-text search form and results, with site/date facets and pagination.
-  Query params: `q`, `page`, `per_page`, `site`, `date`.
+  Query params: `q`, `page`, `per_page` (1 to 100, default 10), `site`, `date`.
 
 /health (GET)
 - Returns {"status": "ok"} if the database is reachable, else {"status": "error"}

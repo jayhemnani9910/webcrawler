@@ -203,6 +203,8 @@ def search():
     per_page = int(request.args.get('per_page') or 10)
   except ValueError:
     per_page = 10
+  page = max(page, 1)
+  per_page = min(max(per_page, 1), 100)
   if q:
     # optional filters
     site_filter = request.args.get('site')
