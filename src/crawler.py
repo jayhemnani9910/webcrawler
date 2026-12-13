@@ -33,24 +33,47 @@ def fetch_robots(root_url):
     except Exception:
         return ''
 
+# Caps for sitemap discovery. A sitemap index can list thousands of child
+# sitemaps, and every URL found is crawled again every cycle.
+MAX_SITEMAPS = 20
+MAX_SITEMAP_URLS = 500
+
+
 def parse_sitemap_urls(root_url):
-    # Try common sitemap locations
-    candidates = ['/sitemap.xml', '/sitemap_index.xml']
-    found = set()
-    for c in candidates:
+    """Page URLs from /sitemap.xml and /sitemap_index.xml.
+
+    A <sitemapindex> lists other sitemaps, not pages; those are fetched in
+    turn (same site only, at most MAX_SITEMAPS fetches in all) instead of
+    being stored as pages. At most MAX_SITEMAP_URLS page URLs are returned.
+    """
+    root_netloc = urlparse(root_url).netloc
+    queue = [urljoin(root_url, c) for c in ('/sitemap.xml', '/sitemap_index.xml')]
+    seen = set()
+    found = []
+    while queue and len(seen) < MAX_SITEMAPS and len(found) < MAX_SITEMAP_URLS:
+        url = queue.pop(0)
+        if url in seen:
+            continue
+        seen.add(url)
         try:
-            url = urljoin(root_url, c)
             r = requests.get(url, timeout=10, headers={'User-Agent': USER_AGENT})
             if r.status_code != 200:
                 continue
-            soup = BeautifulSoup(r.content, 'lxml')
-            for loc in soup.find_all('loc'):
-                u = loc.text.strip()
-                if utils.is_same_site(urlparse(u).netloc, urlparse(root_url).netloc):
-                    found.add(u)
+            soup = BeautifulSoup(r.content, 'xml')
         except Exception:
             continue
-    return list(found)
+        is_index = soup.find('sitemapindex') is not None
+        for loc in soup.find_all('loc'):
+            u = loc.text.strip()
+            if not u or not utils.is_same_site(urlparse(u).netloc, root_netloc):
+                continue
+            if is_index:
+                queue.append(u)
+            elif u not in found:
+                found.append(u)
+                if len(found) >= MAX_SITEMAP_URLS:
+                    break
+    return found
 
 def extract_internal_links(html, base_url, root_netloc, limit=50):
     soup = BeautifulSoup(html, 'lxml')
