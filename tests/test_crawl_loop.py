@@ -24,10 +24,22 @@ def site(monkeypatch):
     s.root = root
     s.pages = {}
 
+    s.validators = {}  # url -> (etag, last_modified) the fake server sends
+    s.requests = []    # (url, etag, last_modified) the crawler sent
+
     def fake_get(url, headers=None, etag=None, last_modified=None, retries=3, timeout=15):
+        s.requests.append((url, etag, last_modified))
         status, html = s.pages.get(url, (404, ''))[:2]
         content_type = s.pages.get(url, (0, '', 'text/html'))[2:] or ('text/html; charset=utf-8',)
-        return status, {'content-type': content_type[0]}, html
+        server_etag, server_lm = s.validators.get(url, (None, None))
+        if status == 200 and etag and etag == server_etag:
+            return 304, {}, ''
+        resp_headers = {'content-type': content_type[0]}
+        if server_etag:
+            resp_headers['etag'] = server_etag
+        if server_lm:
+            resp_headers['last-modified'] = server_lm
+        return status, resp_headers, html
 
     monkeypatch.setattr(crawler, 'http_get', fake_get)
     monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url: [u for u in s.pages if u != root])
@@ -237,3 +249,30 @@ def test_failed_change_write_leaves_no_half_stored_version(site):
     site.crawl()
     assert len(_versions(site.id, a)) == 2
     assert len(_changes(site.id)) == 1
+
+
+def test_conditional_get_uses_the_servers_validators(site):
+    """The crawler sent its own archived_at as If-Modified-Since. A server whose
+    file date is older than that answered 304 for changed content."""
+    a = site.root + '/a'
+    old_date = 'Mon, 01 Jan 2024 00:00:00 GMT'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('menu v1 text'))}
+    site.validators[a] = ('"v1"', old_date)
+    site.crawl()
+    first = [r for r in site.requests if r[0] == a]
+    assert first == [(a, None, None)]  # nothing to compare yet: plain GET
+    site.crawl()
+    assert [r for r in site.requests if r[0] == a][-1] == (a, '"v1"', old_date)
+    assert len(_versions(site.id, a)) == 1  # 304: unchanged
+    site.pages[a] = (200, _page('menu v2 text'))
+    site.validators[a] = ('"v2"', old_date)  # file date did not move
+    site.crawl()
+    assert len(_versions(site.id, a)) == 2
+
+
+def test_no_validators_means_a_plain_get(site):
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('no validators here'))}
+    site.crawl()
+    site.crawl()
+    assert [r for r in site.requests if r[0] == a] == [(a, None, None), (a, None, None)]

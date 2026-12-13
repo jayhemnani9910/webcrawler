@@ -294,6 +294,7 @@ class SiteWatcher:
             # try to locate HTML inside ArchiveBox output if metadata contains path
             # fallback: fetch live content (less ideal)
             html = ''
+            validators = None
             # if ArchiveBox returned metadata dict, try to read archived HTML
             if isinstance(meta, dict) and meta:
                 try:
@@ -303,17 +304,16 @@ class SiteWatcher:
                     html, archive_entry = '', {}
             # if no archived HTML available, fall back to conditional live fetch (conservative)
             if not html:
-                # try conditional GET using last archived timestamp if available
-                lm = None
-                if last_ver:
-                    lm = last_ver['archived_at']
-                    if lm:
-                        try:
-                            lm = datetime.fromisoformat(lm).strftime('%a, %d %b %Y %H:%M:%S GMT')
-                        except ValueError:
-                            lm = None
+                # Conditional GET with the validators the server gave last time.
+                # Sending our own archived_at as If-Modified-Since let a server whose
+                # file time is older than our clock answer 304 for changed content.
+                # Only once a version exists: without one there is nothing to compare.
+                etag = row['etag'] if last_ver else None
+                lm = row['last_modified'] if last_ver else None
                 self._maybe_sleep(site_id, crawl_delay)
-                status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, last_modified=lm, retries=2)
+                status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, etag=etag, last_modified=lm, retries=2)
+                if status == 200:
+                    validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
                 self._last_request_time[site_id] = time.time()
                 content_type = (resp_headers.get('content-type') or '').lower()
                 if status == 200 and content_type and not is_text_page(content_type):
@@ -344,7 +344,7 @@ class SiteWatcher:
             images = utils.extract_image_urls(html, url)
             last_ver = db.latest_page_version(page_id)
             if last_ver and last_ver['content_hash'] == h:
-                db.mark_page_archived(page_id, archived_at)
+                db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
             # compute content hash chain (prototype: merkle root of previous and current)
@@ -396,7 +396,7 @@ class SiteWatcher:
                 notify_change({'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                                'new_version_id': new_vid, 'archived_at': archived_at,
                                'added': added, 'removed': removed, 'new_image_urls': new_images})
-            db.mark_page_archived(page_id, archived_at)
+            db.mark_page_archived(page_id, archived_at, validators)
         return counts
 
     def run_cycle(self):

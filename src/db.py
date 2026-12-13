@@ -90,6 +90,10 @@ def init_db():
             cur.execute("ALTER TABLE Sites ADD COLUMN user_agent TEXT")
         except Exception:
             pass
+    page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
+    for col in ('etag', 'last_modified'):
+        if col not in page_cols:
+            cur.execute("ALTER TABLE Pages ADD COLUMN %s TEXT" % col)
     # ensure PageVersions has archive_source column
     pv_cols = [r[1] for r in cur.execute("PRAGMA table_info(PageVersions)").fetchall()]
     if 'archive_source' not in pv_cols:
@@ -212,10 +216,14 @@ def upsert_page(site_id, url, normalized_url):
     conn.close()
     return row[0]
 
-def mark_page_archived(page_id, archived_at):
+def mark_page_archived(page_id, archived_at, validators=None):
+    """validators: (etag, last_modified) from the server's last 200, sent back on
+    the next fetch as If-None-Match / If-Modified-Since. Pass None to keep them."""
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("UPDATE Pages SET last_archived=?, status='archived' WHERE id=?", (archived_at, page_id))
+    if validators is not None:
+        cur.execute("UPDATE Pages SET etag=?, last_modified=? WHERE id=?", (*validators, page_id))
     conn.commit()
     conn.close()
 
