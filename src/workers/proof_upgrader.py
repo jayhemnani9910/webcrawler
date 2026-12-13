@@ -53,22 +53,18 @@ def run_once(anchor_dir: Path = Path('anchors')):
                     conn.commit()
                     logger.info('Upgraded and verified proof for PageVersion id=%s', vid)
                     continue
-            # if proof not found locally, try fetching from OTSD. fetch_proof
-            # returns the local file first, so only ask when there is none.
-            fetched = fetch_proof(ppath, anchor_dir) if not Path(ppath).exists() else None
-            if fetched:
-                # write fetched proof to anchors dir
-                anchor_dir.mkdir(parents=True, exist_ok=True)
-                fname = anchor_dir / Path(ppath).name
-                fname.write_bytes(fetched)
-                cur.execute('UPDATE PageVersions SET proof_path=? WHERE id=?', (str(fname), vid))
-                conn.commit()
-                ok = verify_ots(str(fname))
-                if ok:
-                    cur.execute('UPDATE PageVersions SET proof_verified=1 WHERE id=?', (vid,))
+            # Local copy gone? Fetch it again by the server's path. The copy is a
+            # backup only; verifying it could never pass (see above), so the row
+            # stays for the next run, which checks the witness again.
+            if not Path(ppath).exists():
+                fetched = fetch_proof(witness, anchor_dir)
+                if fetched:
+                    anchor_dir.mkdir(parents=True, exist_ok=True)
+                    fname = anchor_dir / Path(ppath).name
+                    fname.write_bytes(fetched)
+                    cur.execute('UPDATE PageVersions SET proof_path=? WHERE id=?', (str(fname), vid))
                     conn.commit()
-                    logger.info('Fetched and verified proof for PageVersion id=%s', vid)
-                    continue
+                    logger.info('Restored local proof copy for PageVersion id=%s', vid)
             logger.info('Proof for PageVersion id=%s still unverified; will retry next run', vid)
         except Exception as e:
             logger.exception('Error processing proof for PageVersion id=%s: %s', vid, e)
