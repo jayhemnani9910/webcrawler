@@ -39,7 +39,8 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
 6. Each version is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured, and gets a Merkle root over the previous and current hash.
 7. The hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file is written to `anchors/`.
-8. Text goes into a SQLite FTS5 index. Search ranks with bm25 and returns highlighted snippets.
+8. If `WPS_WEBHOOK_URL` is set, each change is POSTed there as JSON: `site_id`, `page_url`, `old_version_id`, `new_version_id`, `archived_at`, `added`, `removed`, `new_image_urls`. A failing webhook is logged and never stops the crawl.
+9. Text goes into a SQLite FTS5 index. Search ranks with bm25 and returns highlighted snippets.
 
 ## Web UI and API
 

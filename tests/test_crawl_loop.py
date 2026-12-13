@@ -166,3 +166,40 @@ def test_one_crawl_delay_per_request_without_archivebox(site, monkeypatch):
     site.crawl()
     # three requests (homepage, /a, /b): a full delay before each but the first
     assert slept == [5, 5]
+
+
+def test_change_is_posted_to_the_webhook(site, monkeypatch):
+    posts = []
+
+    class Ok:
+        status_code = 200
+
+    monkeypatch.setattr(crawler.requests, 'post', lambda url, json, timeout: posts.append((url, json)) or Ok())
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('opening hours 8 to 5'))}
+    monkeypatch.delenv('WPS_WEBHOOK_URL', raising=False)
+    site.crawl()
+    site.pages[a] = (200, _page('opening hours 9 to 5'))
+    site.crawl()
+    assert posts == []  # unset: nothing sent
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hooks.test/x')
+    site.pages[a] = (200, _page('opening hours 10 to 5'))
+    site.crawl()
+    assert len(posts) == 1
+    url, body = posts[0]
+    assert url == 'http://hooks.test/x' and body['page_url'] == a
+    assert '10 to 5' in body['added'] and '9 to 5' in body['removed']
+
+
+def test_failing_webhook_does_not_fail_the_crawl(site, monkeypatch):
+    def boom(url, json, timeout):
+        raise OSError('connection refused')
+
+    monkeypatch.setattr(crawler.requests, 'post', boom)
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hooks.test/x')
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('version one text'))}
+    site.crawl()
+    site.pages[a] = (200, _page('version two text'))
+    site.crawl()
+    assert len(_versions(site.id, a)) == 2 and len(_changes(site.id)) == 1

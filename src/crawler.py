@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup
 import time
 from datetime import datetime, timezone
 import json
+import os
 try:
     from reppy.robots import Robots as ReppyRobots
     _HAS_REPPY = True
@@ -98,6 +99,20 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
     return list(links)
 
 logger = logging.getLogger(__name__)
+
+
+def notify_change(change):
+    """POST a detected change as JSON to WPS_WEBHOOK_URL, if set. A webhook that
+    is down or slow is logged and never fails the crawl."""
+    url = os.environ.get('WPS_WEBHOOK_URL')
+    if not url:
+        return
+    try:
+        r = requests.post(url, json=change, timeout=10)
+        if r.status_code >= 400:
+            logger.warning('Webhook %s answered %s for %s', url, r.status_code, change['page_url'])
+    except Exception as e:
+        logger.warning('Webhook %s failed for %s: %s', url, change['page_url'], e)
 
 
 def crawl_status(counts):
@@ -364,6 +379,9 @@ class SiteWatcher:
                     old_images = []
                 new_images = [i for i in images if i not in old_images]
                 db.insert_change(last_ver['id'], new_vid, added, removed, new_images)
+                notify_change({'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
+                               'new_version_id': new_vid, 'archived_at': archived_at,
+                               'added': added, 'removed': removed, 'new_image_urls': new_images})
             db.mark_page_archived(page_id, archived_at)
         return counts
 
