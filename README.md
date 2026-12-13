@@ -70,7 +70,7 @@ ruff check .
 pytest -q
 ```
 
-CI runs the same on Python 3.10 and 3.11. Tests use a temporary database, never `watcher.db`.
+CI runs the same on Python 3.10 to 3.14. Tests use a temporary database, never `watcher.db`.
 
 ## Project layout
 
