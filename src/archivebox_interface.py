@@ -113,14 +113,23 @@ def find_archive_entry_for_url(url: str) -> dict:
     # entries are typically dicts with 'url', 'out_path', 'timestamp' etc.
     # Exact matches only (ignoring a trailing slash). A substring match handed a
     # subpage the site root's snapshot, which was then stored as that page.
+    # A URL archived on several crawls has several entries. Take the newest:
+    # the first match could be an old snapshot, which hid the change just archived.
+    best, best_ts = {}, None
     for e in entries:
         try:
             u = e.get('url') or e.get('source_url') or ''
-            if u and u.rstrip('/') == url.rstrip('/'):
-                return e
+            if not (u and u.rstrip('/') == url.rstrip('/')):
+                continue
+            try:
+                ts = float(e.get('timestamp') or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            if best_ts is None or ts > best_ts:
+                best, best_ts = e, ts
         except Exception:
             continue
-    return {}
+    return best
 
 
 def get_archived_html(url: str) -> (str, dict):
