@@ -214,3 +214,26 @@ def test_non_html_responses_are_not_stored(site):
     site.crawl()
     assert _versions(site.id, pdf) == []
     assert len(_versions(site.id, txt)) == 1
+
+
+def test_failed_change_write_leaves_no_half_stored_version(site):
+    """Version and change were committed separately: if the change write failed,
+    the version stayed, and the retry saw the same hash and never wrote a change."""
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('first wording here'))}
+    site.crawl()
+    site.pages[a] = (200, _page('second wording here'))
+    conn = db.get_conn()
+    conn.execute("CREATE TRIGGER fail_changes BEFORE INSERT ON Changes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    conn.commit()
+    try:
+        with pytest.raises(Exception):
+            site.crawl()
+        assert len(_versions(site.id, a)) == 1
+    finally:
+        conn.execute('DROP TRIGGER fail_changes')
+        conn.commit()
+        conn.close()
+    site.crawl()
+    assert len(_versions(site.id, a)) == 2
+    assert len(_changes(site.id)) == 1

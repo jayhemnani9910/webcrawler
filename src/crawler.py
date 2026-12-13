@@ -358,8 +358,18 @@ class SiteWatcher:
                 signature = crypto_asym.sign_bytes(text.encode('utf-8'))
             except Exception:
                 signature = None
-            # include archived entry metadata as provenance if available
-            new_vid = db.insert_page_version(site_id, page_id, archived_at, text, h, images, signature=signature, content_hash_chain=chain_root)
+            change = None
+            if last_ver:
+                added, removed = utils.compute_diff(last_ver['content_text'], text)
+                old_images = []
+                try:
+                    old_images = json.loads(last_ver['image_urls']) if last_ver['image_urls'] else []
+                except Exception:
+                    old_images = []
+                new_images = [i for i in images if i not in old_images]
+                change = (last_ver['id'], added, removed, new_images)
+            new_vid = db.insert_version_with_change(site_id, page_id, archived_at, text, h, images,
+                                                    signature=signature, content_hash_chain=chain_root, change=change)
             # anchor the content hash and store witness id (best-effort)
             try:
                 from .anchor import anchor_hash
@@ -382,15 +392,7 @@ class SiteWatcher:
             except Exception:
                 pass
             logger.info('Stored new PageVersion id=%s for page=%s', new_vid, page_id)
-            if last_ver:
-                added, removed = utils.compute_diff(last_ver['content_text'], text)
-                old_images = []
-                try:
-                    old_images = json.loads(last_ver['image_urls']) if last_ver['image_urls'] else []
-                except Exception:
-                    old_images = []
-                new_images = [i for i in images if i not in old_images]
-                db.insert_change(last_ver['id'], new_vid, added, removed, new_images)
+            if change:
                 notify_change({'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                                'new_version_id': new_vid, 'archived_at': archived_at,
                                'added': added, 'removed': removed, 'new_image_urls': new_images})

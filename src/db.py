@@ -219,21 +219,50 @@ def mark_page_archived(page_id, archived_at):
     conn.commit()
     conn.close()
 
-def insert_page_version(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
-    conn = get_conn()
-    cur = conn.cursor()
+def _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
     cur.execute(
         "INSERT INTO PageVersions (site_id, page_id, archived_at, content_text, content_hash, archive_source, signature, content_hash_chain, image_urls, witness_tx_id, proof_path, proof_verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (site_id, page_id, archived_at, content_text, content_hash, None, signature, content_hash_chain, json.dumps(image_urls), witness_tx_id, proof_path, proof_verified))
-    conn.commit()
     vid = cur.lastrowid
     # also insert into FTS index if available
     try:
         cur.execute("INSERT INTO PageVersionsFTS (rowid, content_text, content_hash, site_id, archived_at, page_version_id) VALUES (?, ?, ?, ?, ?, ?)", (vid, content_text, content_hash, site_id, archived_at, vid))
+    except sqlite3.OperationalError:
+        pass
+    return vid
+
+
+def _insert_change(cur, old_vid, new_vid, added_text, removed_text, new_image_urls):
+    cur.execute("INSERT INTO Changes (page_version_old_id, page_version_new_id, added_text, removed_text, new_image_urls, detected_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (old_vid, new_vid, added_text, removed_text, json.dumps(new_image_urls), datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
+
+
+def insert_page_version(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
+    conn = get_conn()
+    vid = _insert_version(conn.cursor(), site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, witness_tx_id, proof_path, proof_verified)
+    conn.commit()
+    conn.close()
+    return vid
+
+
+def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None):
+    """Store a version, its search row and, when `change` = (old_vid, added, removed,
+    new_image_urls) is given, its Changes row in one transaction. Committed one by
+    one, a crash after the version left it with no change, and the next crawl saw
+    the same hash and never wrote one."""
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        vid = _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain)
+        if change:
+            old_vid, added, removed, new_images = change
+            _insert_change(cur, old_vid, vid, added, removed, new_images)
         conn.commit()
     except Exception:
-        pass
-    conn.close()
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
     return vid
 
 
@@ -279,8 +308,6 @@ def latest_page_version(page_id):
 
 def insert_change(old_vid, new_vid, added_text, removed_text, new_image_urls):
     conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("INSERT INTO Changes (page_version_old_id, page_version_new_id, added_text, removed_text, new_image_urls, detected_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (old_vid, new_vid, added_text, removed_text, json.dumps(new_image_urls), datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
+    _insert_change(conn.cursor(), old_vid, new_vid, added_text, removed_text, new_image_urls)
     conn.commit()
     conn.close()
