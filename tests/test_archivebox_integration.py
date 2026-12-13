@@ -35,3 +35,13 @@ def test_archive_and_wait_timeout(monkeypatch):
     monkeypatch.setattr(time, 'sleep', lambda s: None)
     entry = abi.archive_and_wait('https://nope.example/', timeout=0.1, poll_interval=0)
     assert entry == {}
+
+
+def test_archive_url_returns_at_once_without_archivebox(monkeypatch):
+    """No archivebox on PATH used to cost three retries and 6 seconds of sleep
+    per page before the crawler fell back to a direct fetch."""
+    monkeypatch.setattr(abi.shutil, 'which', lambda name: None)
+    slept = []
+    monkeypatch.setattr(abi.time, 'sleep', lambda s: slept.append(s))
+    assert abi.archive_url('https://example.com/') == {}
+    assert slept == []

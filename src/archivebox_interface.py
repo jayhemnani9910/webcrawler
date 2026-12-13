@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import json
 from typing import Optional
@@ -16,6 +17,10 @@ def archive_url(url: str, archivebox_args: Optional[list]=None) -> dict:
 
     Requires `archivebox` on PATH. This function uses `archivebox add --json <url>` when available.
     """
+    if shutil.which("archivebox") is None:
+        # Not installed: retrying a missing binary only slept 6 seconds per page
+        # before the crawler fell back to a direct fetch anyway.
+        return {}
     cmd = ["archivebox", "add", "--json", url]
     if archivebox_args:
         cmd = ["archivebox", "add", "--json"] + archivebox_args + [url]
