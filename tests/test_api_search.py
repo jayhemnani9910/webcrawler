@@ -52,3 +52,13 @@ def test_index_shows_site_status():
     conn.close()
     body = app.test_client().get('/').get_data(as_text=True)
     assert 'https://status.example' in body and 'status: error' in body
+
+
+def test_site_edit_rejects_a_user_agent_that_breaks_requests():
+    site_id = db.add_site('https://ua.example', 'https://ua.example')
+    client = app.test_client()
+    for bad in ('bot\r\nX-Evil: 1', 'bot ☃'):
+        r = client.post('/site/%d/edit' % site_id, data={'active': 'on', 'user_agent': bad, 'crawl_delay': '1'})
+        assert r.status_code == 400
+    r = client.post('/site/%d/edit' % site_id, data={'active': 'on', 'user_agent': 'MyBot/1.0 (+https://x.test)', 'crawl_delay': '1'})
+    assert r.status_code == 302

@@ -175,6 +175,11 @@ def site_edit(site_id):
   if request.method == 'POST':
     active = 1 if request.form.get('active') == 'on' else 0
     user_agent = request.form.get('user_agent') or None
+    # It goes out as an HTTP header: a line break or a character outside
+    # Latin-1 makes requests raise on every fetch for this site.
+    if user_agent and not all(32 <= ord(c) < 256 and c != '\x7f' for c in user_agent):
+      conn.close()
+      return 'User agent must be one line of plain characters', 400
     try:
       crawl_delay = int(request.form.get('crawl_delay') or 1)
     except Exception:
