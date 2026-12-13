@@ -70,3 +70,6 @@ Thumbs.db
 # /audit outputs
 graphify-out/
 .audit/
+
+# Local run notes
+.proj/
