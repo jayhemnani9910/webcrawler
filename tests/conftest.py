@@ -1,4 +1,6 @@
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 
@@ -8,6 +10,7 @@ import pytest
 # defaults are relative to the working directory, so the suite used to write
 # keys/ into the checkout. Point them at a throwaway dir before any import.
 _RUNTIME = tempfile.mkdtemp(prefix='wps-tests-')
+atexit.register(shutil.rmtree, _RUNTIME, ignore_errors=True)
 os.environ['WPS_KEY_DIR'] = os.path.join(_RUNTIME, 'keys')
 os.environ['WPS_KEY_PATH'] = os.path.join(_RUNTIME, 'keys', 'hmac.key')
 os.environ['WPS_ANCHOR_DIR'] = os.path.join(_RUNTIME, 'anchors')
