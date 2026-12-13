@@ -1,11 +1,21 @@
 import os
 import sys
-
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+import tempfile
 
 import pytest
 
-from src import db
+# Key, anchor and log paths are read when src modules are imported, and the
+# defaults are relative to the working directory, so the suite used to write
+# keys/ into the checkout. Point them at a throwaway dir before any import.
+_RUNTIME = tempfile.mkdtemp(prefix='wps-tests-')
+os.environ['WPS_KEY_DIR'] = os.path.join(_RUNTIME, 'keys')
+os.environ['WPS_KEY_PATH'] = os.path.join(_RUNTIME, 'keys', 'hmac.key')
+os.environ['WPS_ANCHOR_DIR'] = os.path.join(_RUNTIME, 'anchors')
+os.environ['WPS_LOG_DIR'] = os.path.join(_RUNTIME, 'logs')
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+from src import db  # noqa: E402  (after the env setup above)
 
 
 @pytest.fixture(scope='session', autouse=True)
