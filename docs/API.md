@@ -13,13 +13,15 @@ Endpoints
 
 /site/<id>/edit (GET, POST)
 - Web UI: view/edit a site's active flag, user agent and crawl delay. POST mutates
-  the Sites table. No authentication.
+  the Sites table. No authentication. The user agent is trimmed; one with control
+  or non-Latin-1 characters gets a 400.
 
 /search (GET)
 - Web UI: full-text search form and results, with site/date facets and pagination.
   Each result names its page URL and links to `/version/<id>`. Paging keeps the
   `site` and `date` filters.
-  Query params: `q`, `page`, `per_page` (1 to 100, default 10), `site`, `date`.
+  Query params: `q` (blank means no search), `page` (1 to 10000), `per_page`
+  (1 to 100, default 10), `site`, `date`.
 
 /page/<id> (GET)
 - Web UI: a page's stored versions, newest first, each linking to `/version/<id>`.
