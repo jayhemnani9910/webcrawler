@@ -31,9 +31,10 @@ def stamp_hash(content_hash: str, anchor_dir: Path) -> Optional[str]:
     This writes a small file containing the hex hash, runs `ots stamp` to produce
     a .ots file and returns its path. If the ots CLI is unavailable, returns None.
     """
-    # Prefer local ots CLI if available
-    tf = create_temp_file_for_hash(content_hash, anchor_dir)
+    # Prefer local ots CLI if available. Only it needs the hash written to a
+    # file; making the file first left an unused <hash>.txt per change.
     if _has_ots_cli():
+        tf = create_temp_file_for_hash(content_hash, anchor_dir)
         try:
             res = subprocess.run(['ots', 'stamp', str(tf)], capture_output=True, text=True)
             if res.returncode == 0:
