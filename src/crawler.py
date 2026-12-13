@@ -93,6 +93,7 @@ def parse_sitemap_urls(root_url):
             elif u not in found:
                 found.append(u)
                 if len(found) >= MAX_SITEMAP_URLS:
+                    logger.warning('Sitemaps list more than %s pages; the rest are skipped', MAX_SITEMAP_URLS)
                     break
     return found
 
@@ -127,12 +128,14 @@ def notify_change(change):
     url = os.environ.get('WPS_WEBHOOK_URL')
     if not url:
         return
+    # Only the host goes in the log: webhook URLs often carry a secret token.
+    host = urlparse(url).hostname
     try:
         r = requests.post(url, json=change, timeout=10)
         if r.status_code >= 400:
-            logger.warning('Webhook %s answered %s for %s', url, r.status_code, change['page_url'])
+            logger.warning('Webhook %s answered %s for %s', host, r.status_code, change['page_url'])
     except Exception as e:
-        logger.warning('Webhook %s failed for %s: %s', url, change['page_url'], e)
+        logger.warning('Webhook %s failed for %s: %s', host, change['page_url'], type(e).__name__)
 
 
 def is_text_page(content_type):
@@ -221,7 +224,7 @@ class SiteWatcher:
         site_id = site_row['id']
         # load robots and crawl_delay
         robots_txt = site_row['robots_txt'] or ''
-        crawl_delay = site_row['crawl_delay'] or 1
+        crawl_delay = min(site_row['crawl_delay'] or 1, MAX_CRAWL_DELAY)
         parser = None
         try:
             if _HAS_REPPY:

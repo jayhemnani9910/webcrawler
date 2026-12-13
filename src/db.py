@@ -93,7 +93,10 @@ def init_db():
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
     for col in ('etag', 'last_modified'):
         if col not in page_cols:
-            cur.execute("ALTER TABLE Pages ADD COLUMN %s TEXT" % col)
+            try:
+                cur.execute("ALTER TABLE Pages ADD COLUMN %s TEXT" % col)
+            except sqlite3.OperationalError:
+                pass  # another process added it first
     # ensure PageVersions has archive_source column
     pv_cols = [r[1] for r in cur.execute("PRAGMA table_info(PageVersions)").fetchall()]
     if 'archive_source' not in pv_cols:
@@ -235,7 +238,8 @@ def _insert_version(cur, site_id, page_id, archived_at, content_text, content_ha
     # also insert into FTS index if available
     try:
         cur.execute("INSERT INTO PageVersionsFTS (rowid, content_text, content_hash, site_id, archived_at, page_version_id) VALUES (?, ?, ?, ?, ?, ?)", (vid, content_text, content_hash, site_id, archived_at, vid))
-    except sqlite3.OperationalError:
+    except sqlite3.Error:
+        # No FTS5, or a stale FTS row with this rowid: the version still counts.
         pass
     return vid
 
@@ -319,7 +323,7 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
         conn.cursor(), query_text, site_id, date_prefix,
         "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
         " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet",
-        " ORDER BY bm25(PageVersionsFTS) LIMIT ? OFFSET ?",
+        " ORDER BY bm25(PageVersionsFTS), pv.id LIMIT ? OFFSET ?",
         "SELECT pv.id as page_version_id, pv.content_hash, substr(pv.content_text, 1, 200) as snippet,"
         " pv.site_id, pv.archived_at, pv.page_id, p.url",
         " ORDER BY pv.id LIMIT ? OFFSET ?",
