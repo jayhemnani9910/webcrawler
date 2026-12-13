@@ -45,6 +45,8 @@ def site(monkeypatch):
     monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url: [u for u in s.pages if u != root])
     monkeypatch.setattr(crawler, 'archive_url', lambda url: {})
     monkeypatch.setattr(crawler, 'archivebox_available', lambda: False)
+    s.robots = 'User-agent: *\nDisallow: /private'
+    monkeypatch.setattr(crawler, 'fetch_robots', lambda root_url, user_agent=None: s.robots)
     monkeypatch.setattr(crawler.time, 'sleep', lambda secs: None)
 
     site_id = db.add_site(root, root)
@@ -276,3 +278,31 @@ def test_no_validators_means_a_plain_get(site):
     site.crawl()
     site.crawl()
     assert [r for r in site.requests if r[0] == a] == [(a, None, None), (a, None, None)]
+
+
+def test_robots_rules_are_refreshed_each_crawl(site):
+    """Rules saved at add-site were used forever, so a path the site later
+    disallowed kept being fetched."""
+    art = site.root + '/article'
+    site.pages = {site.root: (200, '<html></html>'), art: (200, _page('article body text'))}
+    site.crawl()
+    assert len(_versions(site.id, art)) == 1
+    site.robots = 'User-agent: *\nDisallow: /article'
+    site.pages[art] = (200, _page('article body changed'))
+    before = len(site.requests)
+    site.crawl()
+    assert art not in [r[0] for r in site.requests[before:]]
+    assert len(_versions(site.id, art)) == 1
+
+
+def test_crawl_delay_only_from_our_group_and_capped():
+    from urllib.robotparser import RobotFileParser
+    p = RobotFileParser()
+    p.parse('User-agent: SomeBot\nCrawl-delay: 30\n\nUser-agent: *\nCrawl-delay: 2\n'.splitlines())
+    assert crawler.robots_crawl_delay(p, crawler.USER_AGENT) == 2
+    p = RobotFileParser()
+    p.parse('User-agent: *\nCrawl-delay: 86400\n'.splitlines())
+    assert crawler.robots_crawl_delay(p, crawler.USER_AGENT) == crawler.MAX_CRAWL_DELAY
+    p = RobotFileParser()
+    p.parse(''.splitlines())
+    assert crawler.robots_crawl_delay(p, crawler.USER_AGENT) is None

@@ -21,9 +21,15 @@ from . import crypto_asym, merkle
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
 
-def fetch_robots(root_url):
+# The longest Crawl-delay honoured from robots.txt, same cap as the edit form.
+MAX_CRAWL_DELAY = 3600
+
+
+def fetch_robots(root_url, user_agent=USER_AGENT):
+    """robots.txt text; '' when there are no rules; None when it could not be
+    fetched at all (network error), so a caller can keep the rules it has."""
     try:
-        r = requests.get(urljoin(root_url, '/robots.txt'), timeout=10, headers={'User-Agent': USER_AGENT})
+        r = requests.get(urljoin(root_url, '/robots.txt'), timeout=10, headers={'User-Agent': user_agent})
         # Same rules as RobotFileParser.read(): 401/403 mean stay out, any other
         # failure means no rules. An error page's body is not a robots.txt.
         if r.status_code in (401, 403):
@@ -32,7 +38,17 @@ def fetch_robots(root_url):
             return ''
         return r.text
     except Exception:
-        return ''
+        return None
+
+
+def robots_crawl_delay(parser, user_agent):
+    """Crawl-delay from the robots.txt group that applies to user_agent (or '*'),
+    capped at MAX_CRAWL_DELAY; None when there is none."""
+    try:
+        delay = parser.crawl_delay(user_agent)
+    except Exception:
+        return None
+    return min(int(delay), MAX_CRAWL_DELAY) if delay else None
 
 # Caps for sitemap discovery. A sitemap index can list thousands of child
 # sitemaps, and every URL found is crawled again every cycle.
@@ -163,16 +179,12 @@ class SiteWatcher:
                 except Exception:
                     parser = None
             else:
-                robots_txt = fetch_robots(root)
+                robots_txt = fetch_robots(root) or ''
                 parser = RobotFileParser()
                 parser.parse(robots_txt.splitlines())
-                # attempt to read Crawl-delay for our agent
-                for line in robots_txt.splitlines():
-                    if 'crawl-delay' in line.lower():
-                        try:
-                            crawl_delay = int(line.split(':', 1)[1].strip())
-                        except Exception:
-                            pass
+                # Only the group for our agent counts; the old line scan took the
+                # last Crawl-delay in the file, whichever bot it was meant for.
+                crawl_delay = robots_crawl_delay(parser, user_agent or USER_AGENT) or 1
         except Exception:
             parser = None
         # update DB with robots and crawl_delay
@@ -214,15 +226,21 @@ class SiteWatcher:
                 except Exception:
                     parser = None
             else:
+                # Fetch robots.txt again every crawl: rules saved at add-site went
+                # stale, and an empty saved copy made RobotFileParser.read() fetch
+                # it with no timeout. Keep the saved copy if the site is unreachable.
+                ua = site_row['user_agent'] or USER_AGENT
+                fresh = fetch_robots(root, ua)
+                if fresh is not None and fresh != robots_txt:
+                    robots_txt = fresh
+                    conn = db.get_conn()
+                    conn.execute('UPDATE Sites SET robots_txt=? WHERE id=?', (robots_txt, site_id))
+                    conn.commit()
+                    conn.close()
                 parser = RobotFileParser()
-                if robots_txt:
-                    parser.parse(robots_txt.splitlines())
-                else:
-                    parser.set_url(urljoin(root, '/robots.txt'))
-                    try:
-                        parser.read()
-                    except Exception:
-                        parser = None
+                parser.parse(robots_txt.splitlines())
+                # The site's own delay (edit form) stays the floor.
+                crawl_delay = max(crawl_delay, robots_crawl_delay(parser, ua) or 0)
         except Exception:
             parser = None
         # refresh candidate list
