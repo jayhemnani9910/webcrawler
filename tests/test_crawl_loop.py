@@ -155,7 +155,9 @@ def test_run_cycle_marks_a_site_whose_pages_all_fail(site):
         crawler.SiteWatcher().run_cycle()
         first = _site_row(site.id)
         assert first['status'] == 'ok' and first['last_crawled']
-        site.pages[a] = (503, '')
+        # Homepage down too, so the result is the same whether or not the
+        # homepage is itself a watched page (PR #8 makes it one).
+        site.pages = {site.root: (503, ''), a: (503, '')}
         crawler.SiteWatcher().run_cycle()
         after = _site_row(site.id)
         assert after['status'] == 'error'
@@ -179,8 +181,9 @@ def test_one_crawl_delay_per_request_without_archivebox(site, monkeypatch):
     monkeypatch.setattr(crawler.time, 'sleep', lambda secs: slept.append(secs))
     monkeypatch.setattr(crawler.time, 'time', lambda: 1000.0)
     site.crawl()
-    # three requests (homepage, /a, /b): a full delay before each but the first
-    assert slept == [5, 5]
+    # a full delay before every request but the first, and nothing else
+    assert len(site.requests) >= 3
+    assert slept == [5] * (len(site.requests) - 1)
 
 
 def test_change_is_posted_to_the_webhook(site, monkeypatch):
