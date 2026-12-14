@@ -67,6 +67,22 @@ def test_site_edit_rejects_a_user_agent_that_breaks_requests():
     conn.close()
 
 
+def test_site_edit_refuses_a_post_from_another_origin():
+    site_id = db.add_site('https://csrf.example', 'https://csrf.example')
+    client = app.test_client()
+    form = {'active': 'on', 'user_agent': 'evil', 'crawl_delay': '9'}
+    r = client.post('/site/%d/edit' % site_id, data=form, headers={'Origin': 'http://evil.test'})
+    assert r.status_code == 403
+    conn = db.get_conn()
+    row = conn.execute('SELECT user_agent FROM Sites WHERE id=?', (site_id,)).fetchone()
+    conn.close()
+    assert row['user_agent'] is None
+    r = client.post('/site/%d/edit' % site_id, data=form, headers={'Origin': 'http://localhost'})
+    assert r.status_code == 302
+    r = client.post('/site/%d/edit' % site_id, data=form)
+    assert r.status_code == 302
+
+
 def test_search_survives_huge_page_and_blank_query():
     client = app.test_client()
     assert client.get('/search?q=anything&page=99999999999999999999').status_code == 200

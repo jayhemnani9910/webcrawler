@@ -13,8 +13,9 @@ Endpoints
 
 /site/<id>/edit (GET, POST)
 - Web UI: view/edit a site's active flag, user agent and crawl delay. POST mutates
-  the Sites table. No authentication. The user agent is trimmed; one with control
-  or non-Latin-1 characters gets a 400.
+  the Sites table. No authentication, but a POST whose Origin (or Referer) names
+  another host gets 403, so a page on another site cannot submit the form. The
+  user agent is trimmed; one with control or non-Latin-1 characters gets a 400.
 
 /search (GET)
 - Web UI: full-text search form and results, with site/date facets and pagination.

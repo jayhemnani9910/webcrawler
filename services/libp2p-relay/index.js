@@ -45,9 +45,9 @@ async function main() {
         return res.json({ ok: true });
       }
       // createNode() configures no pubsub service, so node.pubsub is undefined and
-      // nothing here reached a peer. Answering 200 {ok:true} told the caller in
-      // src/gossip_distributed.py the message had been published when it had only
-      // been written to this process's stdout.
+      // nothing here reached a peer. Answering 200 {ok:true} told the caller the
+      // message had been published when it had only been written to this
+      // process's stdout.
       console.log('[publish-dropped: no pubsub configured]', topic, message);
       return res.status(503).json({
         ok: false,
