@@ -30,3 +30,46 @@ def test_api_search_query_returns_list():
     assert row['site_id'] == site_id
     assert row['archived_at'] == '2026-01-01T00:00:00'
     assert 'AnthropicApiSearchMarker' in row['snippet']
+
+def test_search_paging_params_are_bounded():
+    """per_page=0 made `page*per_page < total` always true, so Next never ended,
+    and a negative page sliced rows from the wrong end."""
+    site_id = db.add_site('https://paging.example', 'https://paging.example')
+    page_id = db.upsert_page(site_id, 'https://paging.example/', 'https://paging.example/')
+    db.insert_page_version(site_id, page_id, '2026-01-01T00:00:00', 'PagingBoundMarker text', 'p1', [])
+    client = app.test_client()
+    body = client.get('/search?q=PagingBoundMarker&per_page=0').get_data(as_text=True)
+    assert 'Next' not in body and 'PagingBoundMarker' in body
+    body = client.get('/search?q=PagingBoundMarker&page=-3').get_data(as_text=True)
+    assert 'Page 1 ' in body and 'PagingBoundMarker' in body
+
+
+def test_index_shows_site_status():
+    site_id = db.add_site('https://status.example', 'https://status.example')
+    conn = db.get_conn()
+    conn.execute("UPDATE Sites SET status='error' WHERE id=?", (site_id,))
+    conn.commit()
+    conn.close()
+    body = app.test_client().get('/').get_data(as_text=True)
+    assert 'https://status.example' in body and 'status: error' in body
+
+
+def test_site_edit_rejects_a_user_agent_that_breaks_requests():
+    site_id = db.add_site('https://ua.example', 'https://ua.example')
+    client = app.test_client()
+    for bad in ('bot\r\nX-Evil: 1', 'bot ☃'):
+        r = client.post('/site/%d/edit' % site_id, data={'active': 'on', 'user_agent': bad, 'crawl_delay': '1'})
+        assert r.status_code == 400
+    r = client.post('/site/%d/edit' % site_id, data={'active': 'on', 'user_agent': '  MyBot/1.0 (+https://x.test) ', 'crawl_delay': '1'})
+    assert r.status_code == 302
+    conn = db.get_conn()
+    assert conn.execute('SELECT user_agent FROM Sites WHERE id=?', (site_id,)).fetchone()[0] == 'MyBot/1.0 (+https://x.test)'
+    conn.close()
+
+
+def test_search_survives_huge_page_and_blank_query():
+    client = app.test_client()
+    assert client.get('/search?q=anything&page=99999999999999999999').status_code == 200
+    body = client.get('/search?q=%20%20').get_data(as_text=True)
+    assert 'Results (' not in body and 'No results' not in body
+    assert client.get('/api/search?q=%20').get_json() == {'results': []}

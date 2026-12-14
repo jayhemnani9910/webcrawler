@@ -4,7 +4,7 @@ Creates DB tables: KnowledgeEntities, EntityRelations, SemanticChanges and provi
 `run_extraction(limit)` to process recent PageVersions.
 """
 from .db import get_conn
-from datetime import datetime
+from datetime import datetime, timezone
 import subprocess
 try:
     import spacy
@@ -107,6 +107,6 @@ def run_extraction(limit=50):
         text = r['content_text'] or ''
         ents = extract_entities_from_text(text)
         for etype, etext, conf in ents:
-            cur.execute('INSERT INTO KnowledgeEntities (page_version_id, entity_type, entity_text, confidence, created_at) VALUES (?, ?, ?, ?, ?)', (pv_id, etype, etext, conf, datetime.utcnow().isoformat()))
+            cur.execute('INSERT INTO KnowledgeEntities (page_version_id, entity_type, entity_text, confidence, created_at) VALUES (?, ?, ?, ?, ?)', (pv_id, etype, etext, conf, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
     conn.commit()
     conn.close()

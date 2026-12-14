@@ -22,7 +22,7 @@ ruff check .
 pytest -q
 ```
 
-CI runs both on Python 3.10 and 3.11 for every push and pull request. The tests use a temporary database, so they never touch your `watcher.db`.
+CI runs both on Python 3.10 to 3.14 for every push and pull request. The tests use a temporary database, so they never touch your `watcher.db`.
 
 To try a change by hand, crawl a page you serve yourself rather than someone else's site:
 

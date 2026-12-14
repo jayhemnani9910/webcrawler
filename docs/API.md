@@ -5,18 +5,32 @@ Endpoints
 ---------
 
 / (GET)
-- Web UI: lists watched sites with page counts and last-crawled time.
+- Web UI: lists watched sites with page counts, last-crawled time and the last
+  crawl's status: ok, partial (some pages failed) or error (every page failed).
 
 /site/<id> (GET)
 - Web UI: lists pages for a site.
 
 /site/<id>/edit (GET, POST)
 - Web UI: view/edit a site's active flag, user agent and crawl delay. POST mutates
-  the Sites table. No authentication.
+  the Sites table. No authentication. The user agent is trimmed; one with control
+  or non-Latin-1 characters gets a 400.
 
 /search (GET)
 - Web UI: full-text search form and results, with site/date facets and pagination.
-  Query params: `q`, `page`, `per_page`, `site`, `date`.
+  Each result names its page URL and links to `/version/<id>`. Paging keeps the
+  `site` and `date` filters.
+  Query params: `q` (blank means no search), `page` (1 to 10000), `per_page`
+  (1 to 100, default 10), `site`, `date`.
+
+/page/<id> (GET)
+- Web UI: a page's stored versions, newest first, each linking to `/version/<id>`.
+  The site page links each page here. 404 if the id does not exist.
+
+/version/<id> (GET)
+- Web UI: one stored version of a page: its URL, when it was stored, the extracted
+  text, its SHA-256 and whether it was signed, with links to the older and newer
+  version of the same page. 404 if the id does not exist.
 
 /health (GET)
 - Returns {"status": "ok"} if the database is reachable, else {"status": "error"}
@@ -50,7 +64,7 @@ not match the expected token gets HTTP 401.
 
 /api/search (GET)
 - Query params: `q` (required; missing or empty returns {"results": []}).
-- Returns {"results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet"}, ...]}.
+- Returns {"results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet", "page_id", "url"}, ...]}.
 - No authentication.
 
 /api/merkle/push (POST)

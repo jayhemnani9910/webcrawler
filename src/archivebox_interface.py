@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import json
 from typing import Optional
@@ -11,11 +12,19 @@ logger = logging.getLogger(__name__)
 # Seconds before an archivebox subprocess is abandoned, so one hung archive cannot stall a crawl.
 ARCHIVEBOX_TIMEOUT = 300
 
+def archivebox_available() -> bool:
+    return shutil.which("archivebox") is not None
+
+
 def archive_url(url: str, archivebox_args: Optional[list]=None) -> dict:
     """Call ArchiveBox CLI to archive a single URL. Returns parsed JSON if available, else a minimal dict.
 
     Requires `archivebox` on PATH. This function uses `archivebox add --json <url>` when available.
     """
+    if not archivebox_available():
+        # Not installed: retrying a missing binary only slept 6 seconds per page
+        # before the crawler fell back to a direct fetch anyway.
+        return {}
     cmd = ["archivebox", "add", "--json", url]
     if archivebox_args:
         cmd = ["archivebox", "add", "--json"] + archivebox_args + [url]
@@ -104,14 +113,23 @@ def find_archive_entry_for_url(url: str) -> dict:
     # entries are typically dicts with 'url', 'out_path', 'timestamp' etc.
     # Exact matches only (ignoring a trailing slash). A substring match handed a
     # subpage the site root's snapshot, which was then stored as that page.
+    # A URL archived on several crawls has several entries. Take the newest:
+    # the first match could be an old snapshot, which hid the change just archived.
+    best, best_ts = {}, None
     for e in entries:
         try:
             u = e.get('url') or e.get('source_url') or ''
-            if u and u.rstrip('/') == url.rstrip('/'):
-                return e
+            if not (u and u.rstrip('/') == url.rstrip('/')):
+                continue
+            try:
+                ts = float(e.get('timestamp') or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            if best_ts is None or ts > best_ts:
+                best, best_ts = e, ts
         except Exception:
             continue
-    return {}
+    return best
 
 
 def get_archived_html(url: str) -> (str, dict):

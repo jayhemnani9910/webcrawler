@@ -8,7 +8,7 @@ Note: This is a synchronization scaffolding — production-grade conflict
 resolution, sharding, and consistency guarantees require a design review.
 """
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from .db import get_conn
 from .merkle import merkle_root
 from typing import Optional
@@ -22,7 +22,7 @@ class MerkleForest:
     def save_tree(self, root: str, tree_blob: dict):
         conn = get_conn()
         cur = conn.cursor()
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
         cur.execute("INSERT INTO MerkleForest (site_id, tree_root, tree_blob, last_updated) VALUES (?, ?, ?, ?)", (self.site_id, root, json.dumps(tree_blob), now))
         conn.commit()
         conn.close()
@@ -108,7 +108,7 @@ def merge_forests(local_blob: dict, remote_blob: dict, remote_context: dict = No
             local_nodes[nh] = n
     # deterministic ordering: sort by node_hash hex
     merged_nodes = [local_nodes[k] for k in sorted(local_nodes.keys())]
-    merged_blob = {'nodes': merged_nodes, 'merged_at': datetime.utcnow().isoformat()}
+    merged_blob = {'nodes': merged_nodes, 'merged_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat()}
     if conflicts:
         merged_blob['conflicts'] = conflicts
     return merged_blob

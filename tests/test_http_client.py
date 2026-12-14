@@ -1,0 +1,83 @@
+import io
+
+import requests
+from requests.structures import CaseInsensitiveDict
+
+from src import http_client
+
+
+class Body(io.BytesIO):
+    """A response body that records whether anyone read it."""
+    read_called = False
+
+    def read(self, *a, **k):
+        Body.read_called = True
+        return super().read(*a, **k)
+
+
+def _resp(status, body=b'', content_type='text/html; charset=utf-8', extra=None):
+    r = requests.Response()
+    r.status_code = status
+    r.headers = CaseInsensitiveDict({'content-type': content_type, **(extra or {})})
+    r.raw = Body(body)
+    r.url = 'https://h.example/'
+    r.encoding = requests.utils.get_encoding_from_headers(r.headers)  # as requests' adapter does
+    return r
+
+
+def _serve(monkeypatch, responses):
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None, stream=False):
+        calls.append(url)
+        return responses.pop(0)
+
+    monkeypatch.setattr(http_client.requests, 'get', fake_get)
+    monkeypatch.setattr(http_client.time, 'sleep', lambda s: None)
+    return calls
+
+
+def test_html_body_is_returned(monkeypatch):
+    _serve(monkeypatch, [_resp(200, 'café menu'.encode())])
+    status, headers, text = http_client.get('https://h.example/')
+    assert status == 200 and text == 'café menu'
+
+
+def test_utf8_without_charset_is_not_mojibake(monkeypatch):
+    _serve(monkeypatch, [_resp(200, 'crème brûlée, déjà vu, naïve café'.encode(), 'text/html')])
+    assert http_client.get('https://h.example/')[2] == 'crème brûlée, déjà vu, naïve café'
+
+
+def test_pdf_body_is_never_read(monkeypatch):
+    Body.read_called = False
+    _serve(monkeypatch, [_resp(200, b'%PDF-1.7' * 1000, 'application/pdf')])
+    status, headers, text = http_client.get('https://h.example/a.pdf')
+    assert status == 200 and text == '' and not Body.read_called
+
+
+def test_oversized_body_is_dropped(monkeypatch):
+    monkeypatch.setattr(http_client, 'MAX_BODY_BYTES', 1000)
+    _serve(monkeypatch, [_resp(200, b'<p>' + b'x' * 5000 + b'</p>')])
+    assert http_client.get('https://h.example/')[2] == ''
+
+
+def test_503_is_retried(monkeypatch):
+    calls = _serve(monkeypatch, [_resp(503, b'busy'), _resp(200, b'<p>ok</p>')])
+    status, headers, text = http_client.get('https://h.example/', retries=2)
+    assert status == 200 and text == '<p>ok</p>' and len(calls) == 2
+
+
+def test_last_503_is_returned(monkeypatch):
+    _serve(monkeypatch, [_resp(503, b'busy'), _resp(503, b'busy')])
+    assert http_client.get('https://h.example/', retries=2)[0] == 503
+
+
+def test_429_waits_as_told_but_not_forever(monkeypatch):
+    calls = _serve(monkeypatch, [_resp(429, extra={'Retry-After': '3'}), _resp(429, extra={'Retry-After': '9999'}),
+                                 _resp(429, extra={'Retry-After': '-5'}), _resp(429, extra={'Retry-After': 'nan'}),
+                                 _resp(200, b'<p>ok</p>')])
+    slept = []
+    monkeypatch.setattr(http_client.time, 'sleep', slept.append)
+    status, headers, text = http_client.get('https://h.example/', retries=5)
+    assert status == 200 and len(calls) == 5
+    assert slept == [3.0, 60.0, 3, 4]

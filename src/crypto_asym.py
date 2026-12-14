@@ -109,7 +109,12 @@ def sign_bytes(data: bytes) -> str:
             return sig.hex() if isinstance(sig, (bytes, bytearray)) else sig
         except Exception as e:
             logger.warning('KMS sign failed for key %s, signing with the local key: %s', key_id, e)
-    # local fallback
+    return sign_bytes_local(data)
+
+
+def sign_bytes_local(data: bytes) -> str:
+    """Sign with the local key only, never KMS. For signatures checked against
+    the local public key, such as merkle deltas that name it in signer_did."""
     kp = ensure_keypair()
     if _HAS_LIBSODIUM:
         sk, vk = kp

@@ -3,8 +3,9 @@ import logging
 from urllib.parse import urlparse, urljoin
 from bs4 import BeautifulSoup
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 import json
+import os
 try:
     from reppy.robots import Robots as ReppyRobots
     _HAS_REPPY = True
@@ -14,43 +15,87 @@ except Exception:
 
 from . import utils
 from . import db
-from .archivebox_interface import archive_url, get_archived_html
+from .archivebox_interface import archive_url, archivebox_available, get_archived_html
 from .http_client import get as http_get
 from . import crypto_asym, merkle
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
 
-def fetch_robots(root_url):
+# The longest Crawl-delay honoured from robots.txt, same cap as the edit form.
+MAX_CRAWL_DELAY = 3600
+
+
+def fetch_robots(root_url, user_agent=USER_AGENT):
+    """robots.txt text; '' when there are no rules; None when it could not be
+    fetched at all (network error), so a caller can keep the rules it has."""
     try:
-        r = requests.get(urljoin(root_url, '/robots.txt'), timeout=10, headers={'User-Agent': USER_AGENT})
+        r = requests.get(urljoin(root_url, '/robots.txt'), timeout=10, headers={'User-Agent': user_agent})
         # Same rules as RobotFileParser.read(): 401/403 mean stay out, any other
         # failure means no rules. An error page's body is not a robots.txt.
         if r.status_code in (401, 403):
             return 'User-agent: *\nDisallow: /'
+        if r.status_code == 429 or r.status_code >= 500:
+            # The server is busy or broken, not saying "no rules". Returning ''
+            # here made a crawl overwrite the saved rules with allow-all.
+            return None
         if r.status_code != 200:
             return ''
         return r.text
     except Exception:
-        return ''
+        return None
+
+
+def robots_crawl_delay(parser, user_agent):
+    """Crawl-delay from the robots.txt group that applies to user_agent (or '*'),
+    capped at MAX_CRAWL_DELAY; None when there is none."""
+    try:
+        delay = parser.crawl_delay(user_agent)
+    except Exception:
+        return None
+    return min(int(delay), MAX_CRAWL_DELAY) if delay else None
+
+# Caps for sitemap discovery. A sitemap index can list thousands of child
+# sitemaps, and every URL found is crawled again every cycle.
+MAX_SITEMAPS = 20
+MAX_SITEMAP_URLS = 500
+
 
 def parse_sitemap_urls(root_url):
-    # Try common sitemap locations
-    candidates = ['/sitemap.xml', '/sitemap_index.xml']
-    found = set()
-    for c in candidates:
+    """Page URLs from /sitemap.xml and /sitemap_index.xml.
+
+    A <sitemapindex> lists other sitemaps, not pages; those are fetched in
+    turn (same site only, at most MAX_SITEMAPS fetches in all) instead of
+    being stored as pages. At most MAX_SITEMAP_URLS page URLs are returned.
+    """
+    root_netloc = urlparse(root_url).netloc
+    queue = [urljoin(root_url, c) for c in ('/sitemap.xml', '/sitemap_index.xml')]
+    seen = set()
+    found = []
+    while queue and len(seen) < MAX_SITEMAPS and len(found) < MAX_SITEMAP_URLS:
+        url = queue.pop(0)
+        if url in seen:
+            continue
+        seen.add(url)
         try:
-            url = urljoin(root_url, c)
             r = requests.get(url, timeout=10, headers={'User-Agent': USER_AGENT})
             if r.status_code != 200:
                 continue
-            soup = BeautifulSoup(r.content, 'lxml')
-            for loc in soup.find_all('loc'):
-                u = loc.text.strip()
-                if utils.is_same_site(urlparse(u).netloc, urlparse(root_url).netloc):
-                    found.add(u)
+            soup = BeautifulSoup(r.content, 'xml')
         except Exception:
             continue
-    return list(found)
+        is_index = soup.find('sitemapindex') is not None
+        for loc in soup.find_all('loc'):
+            u = loc.text.strip()
+            if not u or not utils.is_same_site(urlparse(u).netloc, root_netloc):
+                continue
+            if is_index:
+                queue.append(u)
+            elif u not in found:
+                found.append(u)
+                if len(found) >= MAX_SITEMAP_URLS:
+                    logger.warning('Sitemaps list more than %s pages; the rest are skipped', MAX_SITEMAP_URLS)
+                    break
+    return found
 
 def extract_internal_links(html, base_url, root_netloc, limit=50):
     soup = BeautifulSoup(html, 'lxml')
@@ -75,6 +120,36 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
     return list(links)
 
 logger = logging.getLogger(__name__)
+
+
+def notify_change(change):
+    """POST a detected change as JSON to WPS_WEBHOOK_URL, if set. A webhook that
+    is down or slow is logged and never fails the crawl."""
+    url = os.environ.get('WPS_WEBHOOK_URL')
+    if not url:
+        return
+    # Only the host goes in the log: webhook URLs often carry a secret token.
+    host = urlparse(url).hostname
+    try:
+        r = requests.post(url, json=change, timeout=10)
+        if r.status_code >= 400:
+            logger.warning('Webhook %s answered %s for %s', host, r.status_code, change['page_url'])
+    except Exception as e:
+        logger.warning('Webhook %s failed for %s: %s', host, change['page_url'], type(e).__name__)
+
+
+def is_text_page(content_type):
+    """True for HTML and plain text responses, the ones worth versioning."""
+    return 'html' in content_type or content_type.startswith('text/plain')
+
+
+def crawl_status(counts):
+    """'ok' when no page failed, 'error' when pages failed and none was read,
+    'partial' when some were read and some failed."""
+    if not counts['failed']:
+        return 'ok'
+    return 'partial' if counts['fetched'] else 'error'
+
 
 class SiteWatcher:
     def __init__(self):
@@ -111,16 +186,12 @@ class SiteWatcher:
                 except Exception:
                     parser = None
             else:
-                robots_txt = fetch_robots(root)
+                robots_txt = fetch_robots(root) or ''
                 parser = RobotFileParser()
                 parser.parse(robots_txt.splitlines())
-                # attempt to read Crawl-delay for our agent
-                for line in robots_txt.splitlines():
-                    if 'crawl-delay' in line.lower():
-                        try:
-                            crawl_delay = int(line.split(':', 1)[1].strip())
-                        except Exception:
-                            pass
+                # Only the group for our agent counts; the old line scan took the
+                # last Crawl-delay in the file, whichever bot it was meant for.
+                crawl_delay = robots_crawl_delay(parser, user_agent or USER_AGENT) or 1
         except Exception:
             parser = None
         # update DB with robots and crawl_delay
@@ -146,11 +217,14 @@ class SiteWatcher:
         return site_id
 
     def crawl_site(self, site_row):
+        """Crawl one site. Returns {'fetched': n, 'failed': n}: pages whose content
+        was read (changed or not), and pages that could not be read at all."""
+        counts = {'fetched': 0, 'failed': 0}
         root = site_row['normalized_root']
         site_id = site_row['id']
         # load robots and crawl_delay
         robots_txt = site_row['robots_txt'] or ''
-        crawl_delay = site_row['crawl_delay'] or 1
+        crawl_delay = min(site_row['crawl_delay'] or 1, MAX_CRAWL_DELAY)
         parser = None
         try:
             if _HAS_REPPY:
@@ -159,15 +233,21 @@ class SiteWatcher:
                 except Exception:
                     parser = None
             else:
+                # Fetch robots.txt again every crawl: rules saved at add-site went
+                # stale, and an empty saved copy made RobotFileParser.read() fetch
+                # it with no timeout. Keep the saved copy if the site is unreachable.
+                ua = site_row['user_agent'] or USER_AGENT
+                fresh = fetch_robots(root, ua)
+                if fresh is not None and fresh != robots_txt:
+                    robots_txt = fresh
+                    conn = db.get_conn()
+                    conn.execute('UPDATE Sites SET robots_txt=? WHERE id=?', (robots_txt, site_id))
+                    conn.commit()
+                    conn.close()
                 parser = RobotFileParser()
-                if robots_txt:
-                    parser.parse(robots_txt.splitlines())
-                else:
-                    parser.set_url(urljoin(root, '/robots.txt'))
-                    try:
-                        parser.read()
-                    except Exception:
-                        parser = None
+                parser.parse(robots_txt.splitlines())
+                # The site's own delay (edit form) stays the floor.
+                crawl_delay = max(crawl_delay, robots_crawl_delay(parser, ua) or 0)
         except Exception:
             parser = None
         # refresh candidate list
@@ -180,10 +260,10 @@ class SiteWatcher:
                 try:
                     if _HAS_REPPY:
                         if not parser.allowed(root, ua):
-                            return
+                            return counts
                     else:
                         if not parser.can_fetch(ua, root):
-                            return
+                            return counts
                 except Exception:
                     # if robots checking fails, be conservative and proceed
                     pass
@@ -204,6 +284,7 @@ class SiteWatcher:
         conn = db.get_conn()
         cur = conn.cursor()
         rows = cur.execute("SELECT * FROM Pages WHERE site_id=?", (site_id,)).fetchall()
+        conn.close()
         for row in rows:
             page_id = row['id']
             url = row['url']
@@ -222,19 +303,23 @@ class SiteWatcher:
                 except Exception:
                     pass
             # call ArchiveBox. Every request to the site waits out its crawl delay,
-            # not only the homepage one.
-            self._maybe_sleep(site_id, crawl_delay)
-            try:
-                meta = archive_url(url)
-            except Exception as e:
-                logger.exception('archive_url failed for %s: %s', url, e)
-                meta = {}
-            self._last_request_time[site_id] = time.time()
+            # not only the homepage one. Without ArchiveBox no request is made
+            # here, so neither wait nor reset the clock, or the live fetch below
+            # waits a second full delay for nothing.
+            meta = {}
+            if archivebox_available():
+                self._maybe_sleep(site_id, crawl_delay)
+                try:
+                    meta = archive_url(url)
+                except Exception as e:
+                    logger.exception('archive_url failed for %s: %s', url, e)
+                self._last_request_time[site_id] = time.time()
             # best-effort: get archived time
-            archived_at = datetime.utcnow().isoformat()
+            archived_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             # try to locate HTML inside ArchiveBox output if metadata contains path
             # fallback: fetch live content (less ideal)
             html = ''
+            validators = None
             # if ArchiveBox returned metadata dict, try to read archived HTML
             if isinstance(meta, dict) and meta:
                 try:
@@ -244,37 +329,47 @@ class SiteWatcher:
                     html, archive_entry = '', {}
             # if no archived HTML available, fall back to conditional live fetch (conservative)
             if not html:
-                # try conditional GET using last archived timestamp if available
-                lm = None
-                if last_ver:
-                    lm = last_ver['archived_at']
-                    if lm:
-                        try:
-                            lm = datetime.fromisoformat(lm).strftime('%a, %d %b %Y %H:%M:%S GMT')
-                        except ValueError:
-                            lm = None
+                # Conditional GET with the validators the server gave last time.
+                # Sending our own archived_at as If-Modified-Since let a server whose
+                # file time is older than our clock answer 304 for changed content.
+                # Only once a version exists: without one there is nothing to compare.
+                etag = row['etag'] if last_ver else None
+                lm = row['last_modified'] if last_ver else None
                 self._maybe_sleep(site_id, crawl_delay)
-                status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, last_modified=lm, retries=2)
+                status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, etag=etag, last_modified=lm, retries=2)
+                if status == 200:
+                    validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
                 self._last_request_time[site_id] = time.time()
+                content_type = (resp_headers.get('content-type') or '').lower()
+                if status == 200 and content_type and not is_text_page(content_type):
+                    # A linked PDF, image or zip: its bytes decoded as text are
+                    # not a page, and storing them made junk versions.
+                    logger.info('Skipping %s: content type %s is not a web page', url, content_type)
+                    db.mark_page_archived(page_id, archived_at)
+                    continue
                 if status == 200 and body:
                     html = body
                 elif status == 304:
                     # not modified
+                    counts['fetched'] += 1
                     db.mark_page_archived(page_id, archived_at)
                     continue
                 else:
-                    logger.info('No archived HTML and live fetch failed for %s, skipping', url)
+                    logger.info('No archived HTML and live fetch failed for %s (status %s), skipping', url, status)
+                    counts['failed'] += 1
                     continue
             try:
                 text = utils.extract_readable_text(html)
             except Exception as e:
                 logger.exception('Failed to extract readable text for %s: %s', url, e)
+                counts['failed'] += 1
                 continue
+            counts['fetched'] += 1
             h = utils.hash_text(text)
             images = utils.extract_image_urls(html, url)
             last_ver = db.latest_page_version(page_id)
             if last_ver and last_ver['content_hash'] == h:
-                db.mark_page_archived(page_id, archived_at)
+                db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
             # compute content hash chain (prototype: merkle root of previous and current)
@@ -288,8 +383,18 @@ class SiteWatcher:
                 signature = crypto_asym.sign_bytes(text.encode('utf-8'))
             except Exception:
                 signature = None
-            # include archived entry metadata as provenance if available
-            new_vid = db.insert_page_version(site_id, page_id, archived_at, text, h, images, signature=signature, content_hash_chain=chain_root)
+            change = None
+            if last_ver:
+                added, removed = utils.compute_diff(last_ver['content_text'], text)
+                old_images = []
+                try:
+                    old_images = json.loads(last_ver['image_urls']) if last_ver['image_urls'] else []
+                except Exception:
+                    old_images = []
+                new_images = [i for i in images if i not in old_images]
+                change = (last_ver['id'], added, removed, new_images)
+            new_vid = db.insert_version_with_change(site_id, page_id, archived_at, text, h, images,
+                                                    signature=signature, content_hash_chain=chain_root, change=change)
             # anchor the content hash and store witness id (best-effort)
             try:
                 from .anchor import anchor_hash
@@ -312,18 +417,12 @@ class SiteWatcher:
             except Exception:
                 pass
             logger.info('Stored new PageVersion id=%s for page=%s', new_vid, page_id)
-            if last_ver:
-                added, removed = utils.compute_diff(last_ver['content_text'], text)
-                old_images = []
-                try:
-                    old_images = json.loads(last_ver['image_urls']) if last_ver['image_urls'] else []
-                except Exception:
-                    old_images = []
-                new_images = [i for i in images if i not in old_images]
-                db.insert_change(last_ver['id'], new_vid, added, removed, new_images)
-            db.mark_page_archived(page_id, archived_at)
-            time.sleep(1)
-        conn.close()
+            if change:
+                notify_change({'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
+                               'new_version_id': new_vid, 'archived_at': archived_at,
+                               'added': added, 'removed': removed, 'new_image_urls': new_images})
+            db.mark_page_archived(page_id, archived_at, validators)
+        return counts
 
     def run_cycle(self):
         conn = db.get_conn()
@@ -331,8 +430,17 @@ class SiteWatcher:
         sites = cur.execute("SELECT * FROM Sites WHERE active=1").fetchall()
         for s in sites:
             try:
-                self.crawl_site(s)
-                cur.execute("UPDATE Sites SET last_crawled=?, status='ok' WHERE id=?", (datetime.utcnow().isoformat(), s['id']))
+                counts = self.crawl_site(s)
+                status = crawl_status(counts)
+                logger.info('Crawled site id=%s: %s pages read, %s failed, status=%s',
+                            s['id'], counts['fetched'], counts['failed'], status)
+                if status == 'error':
+                    # Every page failed: keep last_crawled at the last crawl that read
+                    # something, so it does not claim a check that never happened.
+                    cur.execute("UPDATE Sites SET status=? WHERE id=?", (status, s['id']))
+                else:
+                    cur.execute("UPDATE Sites SET last_crawled=?, status=? WHERE id=?",
+                                (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), status, s['id']))
                 conn.commit()
             except Exception:
                 # Without this the only trace of a failed crawl is status='error'

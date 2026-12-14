@@ -75,10 +75,12 @@ def compute_diff(old_text: str, new_text: str) -> (str, str):
     diff = list(difflib.unified_diff(old_lines, new_lines, lineterm=''))
     added = []
     removed = []
-    for line in diff:
-        if line.startswith('+') and not line.startswith('+++'):
+    # Skip the two '---'/'+++' file headers by position. Skipping by prefix also
+    # dropped real lines that start with '++' or '--', such as "++ New offer ++".
+    for line in diff[2:]:
+        if line.startswith('+'):
             added.append(line[1:])
-        elif line.startswith('-') and not line.startswith('---'):
+        elif line.startswith('-'):
             removed.append(line[1:])
     return '\n'.join(added), '\n'.join(removed)
 

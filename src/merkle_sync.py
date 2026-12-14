@@ -5,7 +5,7 @@ nodes for a site, verify signatures, persist deltas to DB, and apply them to
 the local MerkleForest. This is a lightweight prototype for cross-node sync.
 """
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict
 from .merkle_distributed import compute_tree_root_from_blob, merge_forests, MerkleForest
 from .db import get_conn
@@ -36,7 +36,7 @@ def create_delta(site_id: int, node_payloads: List[Dict]) -> Dict:
         'site_id': site_id,
         'added_nodes': nodes,
         'prev_root': prev_root,
-        'timestamp': datetime.utcnow().isoformat()
+        'timestamp': datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
     }
     # compute new merged blob/root locally
     merged_blob = merge_forests(local_blob, {'nodes': nodes})
@@ -47,8 +47,9 @@ def create_delta(site_id: int, node_payloads: List[Dict]) -> Dict:
 
 def sign_delta(delta: Dict) -> str:
     j = json.dumps(delta, sort_keys=True).encode('utf-8')
-    sig = crypto_asym.sign_bytes(j)
-    return sig
+    # The local key, not KMS: signer_did resolves to the local public key, and
+    # verify_delta checks against that.
+    return crypto_asym.sign_bytes_local(j)
 
 
 def attach_sequence_and_sign(delta: Dict, signer_did: str = None) -> Dict:

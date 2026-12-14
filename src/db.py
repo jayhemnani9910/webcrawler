@@ -2,7 +2,7 @@ import sqlite3
 import json
 import os
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 # .env.prod.example, install_service.sh and scripts/backup_db.sh all set or
 # honour WPS_DB_PATH, but this module used to hardcode the repo-root path and
@@ -90,6 +90,13 @@ def init_db():
             cur.execute("ALTER TABLE Sites ADD COLUMN user_agent TEXT")
         except Exception:
             pass
+    page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
+    for col in ('etag', 'last_modified'):
+        if col not in page_cols:
+            try:
+                cur.execute("ALTER TABLE Pages ADD COLUMN %s TEXT" % col)
+            except sqlite3.OperationalError:
+                pass  # another process added it first
     # ensure PageVersions has archive_source column
     pv_cols = [r[1] for r in cur.execute("PRAGMA table_info(PageVersions)").fetchall()]
     if 'archive_source' not in pv_cols:
@@ -154,6 +161,10 @@ def init_db():
         ''')
     except Exception:
         pass
+    # Every crawled page looks up its latest version, and the UI lists a site's
+    # pages, so both used to scan the whole table.
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page ON PageVersions(page_id, archived_at)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_pages_site ON Pages(site_id)")
     # crisis status table for emergency mode
     try:
         cur.executescript('''
@@ -208,54 +219,132 @@ def upsert_page(site_id, url, normalized_url):
     conn.close()
     return row[0]
 
-def mark_page_archived(page_id, archived_at):
+def mark_page_archived(page_id, archived_at, validators=None):
+    """validators: (etag, last_modified) from the server's last 200, sent back on
+    the next fetch as If-None-Match / If-Modified-Since. Pass None to keep them."""
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("UPDATE Pages SET last_archived=?, status='archived' WHERE id=?", (archived_at, page_id))
+    if validators is not None:
+        cur.execute("UPDATE Pages SET etag=?, last_modified=? WHERE id=?", (*validators, page_id))
     conn.commit()
     conn.close()
 
-def insert_page_version(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
-    conn = get_conn()
-    cur = conn.cursor()
+def _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
     cur.execute(
         "INSERT INTO PageVersions (site_id, page_id, archived_at, content_text, content_hash, archive_source, signature, content_hash_chain, image_urls, witness_tx_id, proof_path, proof_verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (site_id, page_id, archived_at, content_text, content_hash, None, signature, content_hash_chain, json.dumps(image_urls), witness_tx_id, proof_path, proof_verified))
-    conn.commit()
     vid = cur.lastrowid
     # also insert into FTS index if available
     try:
         cur.execute("INSERT INTO PageVersionsFTS (rowid, content_text, content_hash, site_id, archived_at, page_version_id) VALUES (?, ?, ?, ?, ?, ?)", (vid, content_text, content_hash, site_id, archived_at, vid))
-        conn.commit()
-    except Exception:
+    except sqlite3.Error:
+        # No FTS5, or a stale FTS row with this rowid: the version still counts.
         pass
+    return vid
+
+
+def _insert_change(cur, old_vid, new_vid, added_text, removed_text, new_image_urls):
+    cur.execute("INSERT INTO Changes (page_version_old_id, page_version_new_id, added_text, removed_text, new_image_urls, detected_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (old_vid, new_vid, added_text, removed_text, json.dumps(new_image_urls), datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
+
+
+def insert_page_version(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
+    conn = get_conn()
+    vid = _insert_version(conn.cursor(), site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, witness_tx_id, proof_path, proof_verified)
+    conn.commit()
     conn.close()
     return vid
 
 
-def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None):
-    """Full-text search. site_id and date_prefix (e.g. '2026-09') filter in SQL,
-    before the limit, so a filtered search is not cut down to the top `limit` overall."""
+def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None):
+    """Store a version, its search row and, when `change` = (old_vid, added, removed,
+    new_image_urls) is given, its Changes row in one transaction. Committed one by
+    one, a crash after the version left it with no change, and the next crawl saw
+    the same hash and never wrote one."""
     conn = get_conn()
-    cur = conn.cursor()
+    try:
+        cur = conn.cursor()
+        vid = _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain)
+        if change:
+            old_vid, added, removed, new_images = change
+            _insert_change(cur, old_vid, vid, added, removed, new_images)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return vid
+
+
+def fts_terms(query_text):
+    """Each whitespace-separated word as a quoted FTS5 string, so punctuation is
+    searched as text, not parsed as query syntax. Words are ANDed."""
+    return ' '.join('"%s"' % w.replace('"', '""') for w in query_text.split())
+
+
+def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_select, like_tail, tail_params=()):
+    """Run one search query shape. site_id and date_prefix (e.g. '2026-09') filter
+    in SQL, before any limit. Falls back from FTS5 syntax to quoted words, and to
+    LIKE when FTS5 is missing."""
     filters, params = '', []
     if site_id is not None:
-        filters += ' AND site_id = ?'
+        filters += ' AND pv.site_id = ?'
         params.append(site_id)
     if date_prefix:
-        filters += ' AND archived_at LIKE ?'
+        filters += ' AND pv.archived_at LIKE ?'
         params.append(date_prefix + '%')
     try:
-        # use bm25 ranking if available; return site_id and archived_at for faceting
-        q = "SELECT page_version_id, content_hash, site_id, archived_at, snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet FROM PageVersionsFTS WHERE PageVersionsFTS MATCH ?" + filters + " ORDER BY bm25(PageVersionsFTS) LIMIT ?"
-        rows = cur.execute(q, (query_text, *params, limit)).fetchall()
-        conn.close()
-        return rows
+        q = (fts_select + " FROM PageVersionsFTS"
+             " JOIN PageVersions pv ON pv.id = PageVersionsFTS.page_version_id LEFT JOIN Pages p ON p.id = pv.page_id"
+             " WHERE PageVersionsFTS MATCH ?" + filters + fts_tail)
+        try:
+            return cur.execute(q, (query_text, *params, *tail_params)).fetchall()
+        except sqlite3.OperationalError:
+            # Not valid FTS5 syntax ("open-source", "$4", a URL, a lone quote).
+            # Search the words as plain terms instead of dropping to LIKE, which
+            # lost ranking and highlighting and needed the words side by side.
+            return cur.execute(q, (fts_terms(query_text), *params, *tail_params)).fetchall()
     except Exception:
-        # fallback: basic LIKE search
-        rows = cur.execute("SELECT id as page_version_id, content_hash, substr(content_text, 1, 200) as snippet, site_id, archived_at FROM PageVersions WHERE content_text LIKE ?" + filters + " LIMIT ?", (f'%{query_text}%', *params, limit)).fetchall()
-        conn.close()
-        return rows
+        # fallback when FTS5 is missing: basic LIKE search, with % and _ taken literally
+        like = '%' + query_text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        q = (like_select + " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
+             " WHERE pv.content_text LIKE ? ESCAPE '\\'" + filters + like_tail)
+        return cur.execute(q, (like, *params, *tail_params)).fetchall()
+
+
+def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, offset=0):
+    """Full-text search, best match first. Each row carries page_version_id,
+    content_hash, site_id, archived_at, page_id, url and a snippet with the
+    matches in <b>."""
+    conn = get_conn()
+    rows = _search(
+        conn.cursor(), query_text, site_id, date_prefix,
+        "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
+        " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet",
+        " ORDER BY bm25(PageVersionsFTS), pv.id LIMIT ? OFFSET ?",
+        "SELECT pv.id as page_version_id, pv.content_hash, substr(pv.content_text, 1, 200) as snippet,"
+        " pv.site_id, pv.archived_at, pv.page_id, p.url",
+        " ORDER BY pv.id LIMIT ? OFFSET ?",
+        (limit, offset))
+    conn.close()
+    return rows
+
+
+def search_counts(query_text, site_id=None, date_prefix=None):
+    """(total, {site_id: n}, {'yyyy-mm': n}) over every match, for the result
+    count and the facets; the web UI used to count only the first 200 rows."""
+    conn = get_conn()
+    group = " GROUP BY pv.site_id, ym"
+    select = "SELECT pv.site_id, substr(pv.archived_at, 1, 7) AS ym, COUNT(*) AS n"
+    rows = _search(conn.cursor(), query_text, site_id, date_prefix, select, group, select, group)
+    conn.close()
+    sites, months = {}, {}
+    for r in rows:
+        sites[r['site_id']] = sites.get(r['site_id'], 0) + r['n']
+        months[r['ym'] or 'unknown'] = months.get(r['ym'] or 'unknown', 0) + r['n']
+    return sum(r['n'] for r in rows), sites, months
 
 def latest_page_version(page_id):
     conn = get_conn()
@@ -266,8 +355,6 @@ def latest_page_version(page_id):
 
 def insert_change(old_vid, new_vid, added_text, removed_text, new_image_urls):
     conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("INSERT INTO Changes (page_version_old_id, page_version_new_id, added_text, removed_text, new_image_urls, detected_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (old_vid, new_vid, added_text, removed_text, json.dumps(new_image_urls), datetime.utcnow().isoformat()))
+    _insert_change(conn.cursor(), old_vid, new_vid, added_text, removed_text, new_image_urls)
     conn.commit()
     conn.close()

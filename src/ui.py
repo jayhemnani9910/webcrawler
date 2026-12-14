@@ -1,5 +1,6 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
+from urllib.parse import quote
 from . import db
 import os
 try:
@@ -64,7 +65,7 @@ INDEX_TMPL = _page('Watched sites', '''
 <h1>Watched sites</h1>
 <ul>
 {% for s in sites %}
-  <li><a href="/site/{{s.id}}">{{s.normalized_root}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled}} — <a href="/site/{{s.id}}/edit">edit</a></li>
+  <li><a href="/site/{{s.id}}">{{s.normalized_root}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled or 'never'}} — status: {{s.status or 'ok'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
 {% endfor %}
 </ul>
 ''')
@@ -75,7 +76,7 @@ SITE_TMPL = _page('Site', '''
 <h2>Pages</h2>
 <ul>
 {% for p in pages %}
-  <li>{{p.normalized_url}} — last archived: {{p.last_archived}} — versions: {{p.versions}}</li>
+  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived}} — versions: {{p.versions}}</li>
 {% endfor %}
 </ul>
 <p><a href="/">Back</a></p>
@@ -98,7 +99,10 @@ SEARCH_TMPL = _page('Search', '''
   <input name="q" value="{{q or ''}}">
   <input type="submit" value="Search">
 </form>
-{% if results %}
+{% if q and not total %}
+  <p>No results for "{{q}}".</p>
+{% endif %}
+{% if total %}
   <h2>Results ({{total}})</h2>
   <div class="facets">
     <div style="min-width:160px">
@@ -119,16 +123,16 @@ SEARCH_TMPL = _page('Search', '''
     <div>
       <ul>
       {% for r in results %}
-        <li>PV {{r.page_version_id}} (site {{r.site_id}}) — {{r.archived_at}}<br>{{r.snippet}}</li>
+        <li><a href="/version/{{r.page_version_id}}">{{r.url or 'page version ' ~ r.page_version_id}}</a> — {{r.archived_at}}<br>{{r.snippet}}</li>
       {% endfor %}
       </ul>
       <div style="margin-top:1rem">
         {% if page>1 %}
-          <a href="/search?q={{q|urlencode}}&page={{page-1}}&per_page={{per_page}}">Previous</a>
+          <a href="/search?q={{q|urlencode}}{{filter_qs}}&page={{page-1}}&per_page={{per_page}}">Previous</a>
         {% endif %}
         &nbsp; Page {{page}} &nbsp;
         {% if page*per_page < total %}
-          <a href="/search?q={{q|urlencode}}&page={{page+1}}&per_page={{per_page}}">Next</a>
+          <a href="/search?q={{q|urlencode}}{{filter_qs}}&page={{page+1}}&per_page={{per_page}}">Next</a>
         {% endif %}
       </div>
     </div>
@@ -142,7 +146,7 @@ SEARCH_TMPL = _page('Search', '''
 def index():
     conn = db.get_conn()
     cur = conn.cursor()
-    sites = cur.execute('SELECT s.id, s.normalized_root, s.last_crawled, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
+    sites = cur.execute('SELECT s.id, s.normalized_root, s.last_crawled, s.status, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
     conn.close()
     return render_template_string(INDEX_TMPL, sites=sites)
 
@@ -153,6 +157,7 @@ def site_view(site_id):
     cur = conn.cursor()
     site = cur.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
     if not site:
+        conn.close()
         abort(404)
     pages = cur.execute('SELECT p.id, p.normalized_url, p.last_archived, (SELECT COUNT(*) FROM PageVersions pv WHERE pv.page_id=p.id) as versions FROM Pages p WHERE p.site_id=?', (site_id,)).fetchall()
     conn.close()
@@ -165,10 +170,17 @@ def site_edit(site_id):
   cur = conn.cursor()
   site = cur.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
   if not site:
+    conn.close()
     abort(404)
   if request.method == 'POST':
     active = 1 if request.form.get('active') == 'on' else 0
-    user_agent = request.form.get('user_agent') or None
+    # Leading or trailing spaces also make requests reject the header.
+    user_agent = (request.form.get('user_agent') or '').strip() or None
+    # It goes out as an HTTP header: a line break or a character outside
+    # Latin-1 makes requests raise on every fetch for this site.
+    if user_agent and not all(32 <= ord(c) < 256 and c != '\x7f' for c in user_agent):
+      conn.close()
+      return 'User agent must be one line of plain characters', 400
     try:
       crawl_delay = int(request.form.get('crawl_delay') or 1)
     except Exception:
@@ -203,6 +215,11 @@ def search():
     per_page = int(request.args.get('per_page') or 10)
   except ValueError:
     per_page = 10
+  # An offset past SQLite's integer range raised OverflowError (a 500).
+  page = min(max(page, 1), 10000)
+  per_page = min(max(per_page, 1), 100)
+  # Whitespace only is no query; it used to fall through to a LIKE '% %' scan.
+  q = (q or '').strip() or None
   if q:
     # optional filters
     site_filter = request.args.get('site')
@@ -214,41 +231,87 @@ def search():
       site_id = int(site_filter) if site_filter else None
     except ValueError:
       site_id = None
-    # Filters go into the SQL, before the 200-row cap, not after it.
-    rows = db.search_page_versions(q, limit=200, site_id=site_id, date_prefix=date_filter or None)
-    # convert sqlite rows to dict-like
+    # Total, facets and the page shown all come from SQL over every match.
+    # They used to be counted in Python over the first 200 rows only.
+    total, site_facets, date_facets = db.search_counts(q, site_id=site_id, date_prefix=date_filter or None)
+    rows = db.search_page_versions(q, limit=per_page, offset=(page - 1) * per_page,
+                                   site_id=site_id, date_prefix=date_filter or None)
     for r in rows:
       results.append({
         'page_version_id': r['page_version_id'],
         'content_hash': r['content_hash'],
-        'site_id': r['site_id'] if 'site_id' in r.keys() else None,
-        'archived_at': r['archived_at'] if 'archived_at' in r.keys() else None,
-        'snippet': _snippet_html(r['snippet'] if 'snippet' in r.keys() else '')
+        'site_id': r['site_id'],
+        'archived_at': r['archived_at'],
+        'snippet': _snippet_html(r['snippet']),
+        'url': r['url'],
       })
-  total = len(results)
-  # pagination slice
-  start = (page-1) * per_page
-  end = start + per_page
-  paged = results[start:end]
-  # compute simple facets and map site ids to normalized_root for display
-  site_facets = {}
-  date_facets = {}
+  else:
+    total, site_facets, date_facets = 0, {}, {}
+  # map site ids to normalized_root for display
   site_names = {}
-  if results:
+  if total:
     conn = db.get_conn()
-    cur = conn.cursor()
-    srows = cur.execute('SELECT id, normalized_root FROM Sites').fetchall()
-    for s in srows:
+    for s in conn.execute('SELECT id, normalized_root FROM Sites').fetchall():
       site_names[s['id']] = s['normalized_root']
     conn.close()
-  # Facets count the whole result set, not just the page shown.
-  for r in results:
-    sid = r.get('site_id')
-    site_facets[sid] = site_facets.get(sid, 0) + 1
-    dt = r.get('archived_at') or ''
-    ym = dt[:7] if dt else 'unknown'
-    date_facets[ym] = date_facets.get(ym, 0) + 1
-  return render_template_string(SEARCH_TMPL, q=q, results=paged, site_facets=site_facets, date_facets=date_facets, site_names=site_names, page=page, per_page=per_page, total=total)
+  # Paging links keep the active site and month filters.
+  filter_qs = ''
+  if q:
+    filter_qs = ''.join('&%s=%s' % (k, quote(request.args[k])) for k in ('site', 'date') if request.args.get(k))
+  return render_template_string(SEARCH_TMPL, q=q, results=results, site_facets=site_facets, date_facets=date_facets, site_names=site_names, page=page, per_page=per_page, total=total, filter_qs=filter_qs)
+
+
+VERSION_TMPL = _page('Page version', '''
+<h1>{{v.url or 'Page version ' ~ v.id}}</h1>
+<p>Stored {{v.archived_at}}{% if v.url and v.url.startswith(('http://', 'https://')) %} — <a href="{{v.url}}" rel="noopener noreferrer">open live page</a>{% endif %}</p>
+<p>
+  {% if prev_id %}<a href="/version/{{prev_id}}">Older version</a>{% else %}Oldest version{% endif %}
+  &nbsp;|&nbsp;
+  {% if next_id %}<a href="/version/{{next_id}}">Newer version</a>{% else %}Newest version{% endif %}
+</p>
+<pre style="white-space: pre-wrap">{{v.content_text}}</pre>
+<p><small>SHA-256 {{v.content_hash}} — {{'signed' if v.signature else 'not signed'}}</small></p>
+<p><a href="/site/{{v.site_id}}">Back to site</a></p>
+''')
+
+
+PAGE_TMPL = _page('Page history', '''
+<h1>{{page.url}}</h1>
+<p>{{versions|length}} stored version{{'' if versions|length == 1 else 's'}}, newest first.</p>
+<ul>
+{% for v in versions %}
+  <li><a href="/version/{{v.id}}">{{v.archived_at}}</a> — {{v.content_hash[:12]}}</li>
+{% endfor %}
+</ul>
+<p><a href="/site/{{page.site_id}}">Back to site</a></p>
+''')
+
+
+@app.route('/page/<int:page_id>')
+def page_view(page_id):
+    conn = db.get_conn()
+    cur = conn.cursor()
+    page = cur.execute('SELECT * FROM Pages WHERE id=?', (page_id,)).fetchone()
+    if not page:
+        conn.close()
+        abort(404)
+    versions = cur.execute('SELECT id, archived_at, content_hash FROM PageVersions WHERE page_id=? ORDER BY id DESC', (page_id,)).fetchall()
+    conn.close()
+    return render_template_string(PAGE_TMPL, page=page, versions=versions)
+
+
+@app.route('/version/<int:version_id>')
+def version_view(version_id):
+    conn = db.get_conn()
+    cur = conn.cursor()
+    v = cur.execute('SELECT pv.*, p.url FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id WHERE pv.id=?', (version_id,)).fetchone()
+    if not v:
+        conn.close()
+        abort(404)
+    prev_row = cur.execute('SELECT id FROM PageVersions WHERE page_id=? AND id<? ORDER BY id DESC LIMIT 1', (v['page_id'], version_id)).fetchone()
+    next_row = cur.execute('SELECT id FROM PageVersions WHERE page_id=? AND id>? ORDER BY id LIMIT 1', (v['page_id'], version_id)).fetchone()
+    conn.close()
+    return render_template_string(VERSION_TMPL, v=v, prev_id=prev_row and prev_row['id'], next_id=next_row and next_row['id'])
 
 
 @app.route('/health')
@@ -340,7 +403,7 @@ def admin_crisis_mode():
 
 @app.route('/api/search')
 def api_search():
-  q = request.args.get('q')
+  q = (request.args.get('q') or '').strip()
   if not q:
     return {'results': []}
   rows = db.search_page_versions(q, limit=100)
@@ -349,9 +412,11 @@ def api_search():
     out.append({
       'page_version_id': r['page_version_id'],
       'content_hash': r['content_hash'],
-      'site_id': r['site_id'] if 'site_id' in r.keys() else None,
-      'archived_at': r['archived_at'] if 'archived_at' in r.keys() else None,
-      'snippet': r['snippet'] if 'snippet' in r.keys() else ''
+      'site_id': r['site_id'],
+      'archived_at': r['archived_at'],
+      'snippet': r['snippet'],
+      'page_id': r['page_id'],
+      'url': r['url'],
     })
   return {'results': out}
 

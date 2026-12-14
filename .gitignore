@@ -54,6 +54,9 @@ secrets/
 
 # Runtime output
 anchors/
+backups/
+services/otsd-sim/data/*
+!services/otsd-sim/data/.gitkeep
 archivebox_data/
 .ruff_cache/
 
@@ -70,3 +73,6 @@ Thumbs.db
 # /audit outputs
 graphify-out/
 .audit/
+
+# Local run notes
+.proj/
