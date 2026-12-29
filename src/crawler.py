@@ -472,6 +472,7 @@ class SiteWatcher:
             self._current_page = page_id
             last_ver = db.latest_page_version(page_id)
             archive_entry = None
+            from_archive = False
             # check robots for this specific url
             ua = site_row['user_agent'] or USER_AGENT
             if not self._allowed(parser, ua, url):
@@ -512,6 +513,7 @@ class SiteWatcher:
                 if html:
                     # The live page's old ETag says nothing about this text.
                     validators = (None, None)
+                    from_archive = True
             # if no archived HTML available, fall back to conditional live fetch (conservative)
             if not html:
                 # Conditional GET with the validators the server gave last time.
@@ -608,6 +610,8 @@ class SiteWatcher:
             # A page read in a new way is not a changed page: store it, report nothing.
             read_as = db.reading_settings(site_row)
             read_from = '' if utils.normalize_url(final_url, urlparse(root).netloc) == row['normalized_url'] else final_url
+            if from_archive:
+                read_from = None  # a snapshot does not tell whether the page redirected
             reread = bool(last_ver and last_ver['read_as'] and last_ver['read_as'] != read_as)
             if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
                 if (last_ver['read_as'], last_ver['read_from']) != (read_as, read_from):
