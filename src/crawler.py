@@ -338,6 +338,10 @@ def crawl_lock():
         yield True
 
 
+def _now():
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+
+
 class SiteWatcher:
     def __init__(self):
         db.init_db()
@@ -505,6 +509,7 @@ class SiteWatcher:
                 if self._allowed(parser, ua, root):
                     self._maybe_sleep(host, crawl_delay)
                     home = status, resp_headers, body = fetch(root)
+                    home_read_at = _now()
                     self._last_request_time[host] = time.time()
                     if status == 200 and body:
                         candidates.update(homepage_links(root, resp_headers, body))
@@ -579,8 +584,7 @@ class SiteWatcher:
                 # failures in a row the rest of this site is fetched directly.
                 archive_failures = 0 if meta else archive_failures + 1
                 self._last_request_time[host] = time.time()
-            # best-effort: get archived time
-            archived_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+            archived_at = _now()
             # try to locate HTML inside ArchiveBox output if metadata contains path
             # fallback: fetch live content (less ideal)
             html = ''
@@ -610,6 +614,7 @@ class SiteWatcher:
                 if home and row['normalized_url'] == utils.normalize_url(root, urlparse(root).netloc):
                     # Already read above, for its links.
                     status, resp_headers, body = home
+                    archived_at = home_read_at
                 else:
                     self._maybe_sleep(host, crawl_delay)
                     status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
@@ -618,6 +623,8 @@ class SiteWatcher:
                         # It leads to another page than last time, which may well use the same ETag.
                         self._maybe_sleep(host, crawl_delay)
                         status, resp_headers, body = fetch(url)
+                    # The signed time: not from before the wait, when nobody had seen this text.
+                    archived_at = _now()
                     self._last_request_time[host] = time.time()
                     if not self._settings_now(site_row, row):
                         break  # removed meanwhile; its ids may be another site's by now
@@ -817,7 +824,7 @@ class SiteWatcher:
                     cur.execute("UPDATE Sites SET status=? WHERE id=? AND root_url=?", (status, s['id'], s['root_url']))
                 else:
                     cur.execute("UPDATE Sites SET last_crawled=?, status=? WHERE id=? AND root_url=?",
-                                (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), status, s['id'], s['root_url']))
+                                (_now(), status, s['id'], s['root_url']))
                 conn.commit()
             except Exception as e:
                 if isinstance(e, sqlite3.OperationalError):

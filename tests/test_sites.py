@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -2000,3 +2001,28 @@ def test_search_tells_hindi_words_apart(web):
     sw.add_site('https://mela.example/a', only_page=True)
     sw.run_cycle()
     assert [db.search_counts(q)[0] for q in ('बाल', 'मेला बाल', 'बिल', 'बोली')] == [1, 1, 0, 0]
+
+
+def test_the_signed_time_is_when_the_text_was_read(web, monkeypatch):
+    root = 'https://slow.example'
+    web[root] = (200, _html('Home') + '<a href="/a">a</a>')
+    web[root + '/a'] = (200, _html('A'))
+    answer, clock = crawler.http_get, [datetime(2026, 1, 1)]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].replace(tzinfo=tz)
+
+    def slow(url, *args, **kwargs):
+        clock[0] += timedelta(minutes=1)
+        read[url] = clock[0].isoformat()
+        return answer(url, *args, **kwargs)
+    read = {}
+    sw = crawler.SiteWatcher()
+    sw.add_site(root)
+    monkeypatch.setattr(crawler, 'datetime', Clock)
+    monkeypatch.setattr(crawler, 'http_get', slow)
+    sw.run_cycle()
+    stored = _all('SELECT p.url, v.archived_at FROM PageVersions v JOIN Pages p ON p.id=v.page_id')
+    assert len(stored) == 2 and all(read[url] == at for url, at in stored)
