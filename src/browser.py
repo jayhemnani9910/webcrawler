@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
-from .http_client import FINAL_URL, MAX_BODY_BYTES, is_private
+from .http_client import FINAL_URL, MAX_BODY_BYTES, decode, is_private
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +177,17 @@ class Browser:
                 # Chromium wraps text and images in a page of its own.
                 if not headers['content-type'].lower().startswith('text/plain'):
                     return r.status, headers, ''
-                html = page.evaluate('max => document.documentElement.textContent.slice(0, max + 1)', MAX_BODY_BYTES)
+                if page.evaluate('document.documentElement.textContent.length') > MAX_BODY_BYTES:
+                    logger.warning('%s: text over %s bytes, not read', url, MAX_BODY_BYTES)
+                    return r.status, headers, ''
+                if 'charset' in headers['content-type'].lower():
+                    html = r.text()
+                else:
+                    # Chrome takes UTF-8 without a charset for Latin-1, in r.body() too.
+                    raw = self._context.request.get(r.url, max_redirects=0, timeout=PAGE_TIMEOUT_MS)
+                    if raw.status != r.status:
+                        return raw.status, raw.headers, ''
+                    html = decode(raw.body(), 'text/plain', None, lambda: None)
             else:
                 html = self._html(page)
             if self._strayed(url, page):  # again: a script can move a page once it has loaded

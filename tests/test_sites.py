@@ -1098,6 +1098,35 @@ def test_hidden_text_is_marked():
     assert text('<div hidden><i id="p">5</i></div>', '#p') == '[hidden: 5]'
 
 
+def test_ignored_text_may_hide_and_show():
+    ignore = utils.compile_ignore_patterns('We use cookies.*\n\\d+ people viewing')
+    seen = {utils.drop_ignored(utils.extract_page_text('<p>Price</p>' + bar), ignore) for bar in (
+        '', '<div>We use cookies here</div>', '<div hidden>We use cookies here</div>', '<p hidden>7 people viewing</p>',
+        '<p>9 people viewing</p>')}
+    assert seen == {'Price'}
+
+
+def test_in_a_browser_hidden_text_is_marked_only_with_a_selector(web, monkeypatch):
+    class Browser:
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def get(self, url):
+            return 200, {'content-type': 'text/html'}, '<p class="s">One</p><p class="s" hidden>Two</p>'
+    monkeypatch.setattr(crawler.browser, 'Browser', Browser)
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://b1.example/', only_page=True, use_browser=True)
+    sw.add_site('https://b2.example/', only_page=True, use_browser=True, css_selector='.s')
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions ORDER BY site_id') == [('One\nTwo',), ('One\n[hidden: Two]',)]
+
+
 def test_many_attributes_do_not_stall_the_main_article():
     article = '<p>%s</p>' % ('Long enough to be the main article, with commas. ' * 20)
     start = time.time()

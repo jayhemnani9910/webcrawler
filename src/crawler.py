@@ -608,7 +608,9 @@ class SiteWatcher:
                 elif plain:
                     text = '\n'.join(line.strip() for line in html.splitlines() if line.strip())
                 else:
-                    text = utils.extract_page_text(html)
+                    # In a browser, which slide of a carousel shows depends on the
+                    # moment it is read. A selector says that this part matters.
+                    text = utils.extract_page_text(html, mark_hidden=not site_row['use_browser'])
             except Exception as e:
                 logger.exception('Failed to extract readable text for %s: %s', url, e)
                 counts['failed'] += 1

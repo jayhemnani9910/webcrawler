@@ -66,7 +66,7 @@ pip install playwright && playwright install chromium
 python -m src.main add-site https://example.com/jobs --only-page --browser
 ```
 
-With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. The Docker image does not include a browser.
+With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. Showing or hiding a part counts as a change only with `--selector`, as carousels do it all the time. The Docker image does not include a browser.
 
 ## Web UI and API
 

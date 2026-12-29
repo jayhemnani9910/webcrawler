@@ -220,3 +220,11 @@ def test_late_answers_and_rewritten_addresses(js_site):
         assert 'Price 10' in b.get(js_site.root + '/refresh')[2]
         status, headers, html = b.get(js_site.root + '/app')  # as on GitHub Pages
         assert status == 200 and 'App' in html and headers['x-final-url'] == js_site.root + '/app'
+
+
+def test_plain_text_without_a_charset(js_site):
+    _needs_browser()
+    js_site.pages = {'/t.txt': ('Café 5 €'.encode(), 'text/plain'), '/l.txt': ('Café'.encode('latin-1'), 'text/plain; charset=iso-8859-1')}
+    with browser.Browser('test') as b:
+        assert b.get(js_site.root + '/t.txt')[2] == 'Café 5 €'
+        assert b.get(js_site.root + '/l.txt')[2] == 'Café'

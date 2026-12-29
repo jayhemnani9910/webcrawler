@@ -125,12 +125,13 @@ def check_selector(selector: str):
     return selector
 
 
-def extract_page_text(html: str, selector: str = None) -> str:
+def extract_page_text(html: str, selector: str = None, mark_hidden: bool = True) -> str:
     """All the text of a page, menus aside, one line per block or table row.
     With a CSS selector, only the text inside the elements it matches.
 
     Text the page hides is kept as "[hidden: ...]": a closed tab can hold the price,
-    and "Sold out" shown in place of "In stock" is a change too.
+    and "Sold out" shown in place of "In stock" is a change too. Without mark_hidden
+    it is kept as if it were shown.
 
     extract_readable_text keeps only the main article and can drop a price table
     or an opening-hours box whole, so a change there was never noticed."""
@@ -150,7 +151,7 @@ def extract_page_text(html: str, selector: str = None) -> str:
             if not any(id(parent) in ids for parent in m.parents):
                 stack.append(('\n', False))
                 in_pre = m.name == 'pre' or m.find_parent('pre') is not None
-                hidden = _is_hidden(m) or any(_is_hidden(parent) for parent in m.parents)
+                hidden = mark_hidden and (_is_hidden(m) or any(_is_hidden(parent) for parent in m.parents))
                 if hidden:
                     stack.append((None, False))
                 stack.extend((child, in_pre) for child in reversed(m.contents))
@@ -173,7 +174,7 @@ def extract_page_text(html: str, selector: str = None) -> str:
         elif type(node) is str:
             out.append(node)
         elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS:
-            if hidden_from is None and _is_hidden(node):
+            if mark_hidden and hidden_from is None and _is_hidden(node):
                 hidden_from = len(out)
                 stack.append((None, False))
             if node.name in BLOCK_TAGS:
@@ -210,6 +211,8 @@ def drop_ignored(text: str, compiled: list) -> str:
         return text
     for rx in compiled:
         text = rx.sub('', text)
+    # A cookie bar that is ignored must not leave its mark behind.
+    text = re.sub(r'\[hidden:\s*(\]|$)', '', text, flags=re.MULTILINE)
     return '\n'.join(line.strip() for line in text.splitlines() if line.strip())
 
 

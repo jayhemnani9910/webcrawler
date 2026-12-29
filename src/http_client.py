@@ -38,7 +38,7 @@ def _is_text_type(content_type: str) -> bool:
     return not content_type or 'html' in content_type or 'xml' in content_type or content_type.startswith('text/')
 
 
-def _decode(body: bytes, content_type: str, charset: Optional[str], guess) -> str:
+def decode(body: bytes, content_type: str, charset: Optional[str], guess) -> str:
     """The text of a body: by the charset the server sent, else the one in the page's
     <meta>, else UTF-8 if it fits, else guess().
 
@@ -176,7 +176,7 @@ def _read_page(url, hdrs, timeout, retry_wait):
                 return r.status_code, r.headers, ''
         r._content = bytes(body)  # for apparent_encoding
         charset = r.encoding if 'charset' in content_type else None
-        return r.status_code, r.headers, _decode(r._content, content_type, charset, lambda: r.apparent_encoding)
+        return r.status_code, r.headers, decode(r._content, content_type, charset, lambda: r.apparent_encoding)
 
 
 def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_modified: Optional[str]=None, retries: int=3, timeout: int=15) -> Tuple[int, dict, str]:

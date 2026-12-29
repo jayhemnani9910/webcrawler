@@ -34,7 +34,7 @@ There are no tagged releases yet.
 - **Before upgrading a Docker setup:** the signing key used to live inside the container and is lost with it, and then older versions no longer verify. Copy it out first with `docker compose cp watcher:/app/keys ./old-keys`. After the upgrade put it back: `docker compose cp ./old-keys/. watcher:/var/lib/website-watcher/keys/`, then `docker compose exec -u root watcher chown -R watcher /var/lib/website-watcher/keys` and `docker compose restart`.
 - Upgrading an old database merges two entries for one site (`https://a.com` and `https://a.com/menu`): the first gets the pages and versions of the second, which is turned off. Left alone, every change would be reported twice.
 - New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.
-- Text a page hides, in a closed tab say, is kept and marked `[hidden: ...]`, so showing or hiding it is a change too.
+- Text a page hides, in a closed tab say, is kept and marked `[hidden: ...]`, so showing or hiding it is a change too. In browser mode only with a CSS selector, as the slides of a carousel take turns.
 - New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.
 - A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.
 - One site gets at most 30 minutes per crawl cycle, and only one crawl runs at a time.
