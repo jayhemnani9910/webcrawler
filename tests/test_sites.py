@@ -4,6 +4,7 @@ import http.server
 import itertools
 import os
 import random
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1922,7 +1923,8 @@ def test_last_crawl_is_said_to_be_utc(web, monkeypatch, capsys):
     assert behind_a_proxy.status_code == 403 and b'proxy_set_header Host' in behind_a_proxy.data
 
 
-def test_a_full_disk_is_said_by_run(web, monkeypatch, capsys):
+@pytest.mark.parametrize('note_fits', [False, True])
+def test_a_full_disk_is_said_by_run(web, monkeypatch, capsys, note_fits):
     page = 'https://full.example/a'
     web[page] = (200, _html('Old'))
     crawler.SiteWatcher().add_site(page, only_page=True)
@@ -1930,10 +1932,11 @@ def test_a_full_disk_is_said_by_run(web, monkeypatch, capsys):
     web[page] = (200, _html('New'))
     capsys.readouterr()
 
-    def full():
+    def full(*args, **kwargs):
         raise sqlite3.OperationalError('database or disk is full')
     with monkeypatch.context() as m:
-        m.setattr(db, 'writing', full)
+        # A nearly full disk still takes the small note that the crawl failed.
+        m.setattr(*((db, 'latest_page_version') if note_fits else (db, 'writing')), full)
         with pytest.raises(SystemExit, match='disk is full. Not everything was stored'):
             _cli(monkeypatch, 'run', '--once')
     out = capsys.readouterr().out
@@ -1961,3 +1964,39 @@ def test_a_site_that_answers_only_so_many_requests_gets_all_its_pages_read(web, 
         left[0] = 5
         sw.run_cycle()
     assert _all("SELECT count(*) FROM PageVersions WHERE content_text='New'") == [(9,)]
+
+
+def test_pages_that_are_always_refused_do_not_keep_the_others_from_being_read(web, monkeypatch):
+    root = 'https://busy.example'
+    pages = [root + '/a%d' % i for i in range(5)] + [root + '/b%d' % i for i in range(5)]
+    web[root] = (200, _html('Home') + ''.join('<a href="%s">p</a>' % p for p in pages))
+    web.update({p: (200, _html('Old')) for p in pages})
+    sw = crawler.SiteWatcher()
+    sw.add_site(root)
+    sw.run_cycle()
+    web.update({p: (200, _html('New')) for p in pages if '/b' in p})
+    answer, clock = crawler.http_get, [0]
+
+    def refused(url, *args, **kwargs):
+        if '/a' not in url:
+            return answer(url, *args, **kwargs)
+        clock[0] += crawler.MAX_SITE_SECONDS / 3  # what waiting for it takes
+        return 429, {}, ''
+    monkeypatch.setattr(crawler, 'http_get', refused)
+    monkeypatch.setattr(crawler.time, 'monotonic', lambda: clock[0])
+    for _ in range(3):
+        sw.run_cycle()
+    assert _all("SELECT count(*) FROM PageVersions WHERE content_text='New'") == [(5,)]
+
+
+def test_an_ignored_word_inside_a_line_may_come_and_go():
+    new = [re.compile('NEW')]
+    assert utils.drop_ignored('Oak table NEW £50', new) == utils.drop_ignored('Oak table £50', new) == 'Oak table £50'
+
+
+def test_search_tells_hindi_words_apart(web):
+    web['https://mela.example/a'] = (200, _html('बाल मेला रविवार को'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://mela.example/a', only_page=True)
+    sw.run_cycle()
+    assert [db.search_counts(q)[0] for q in ('बाल', 'मेला बाल', 'बिल', 'बोली')] == [1, 1, 0, 0]

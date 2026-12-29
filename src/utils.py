@@ -218,7 +218,8 @@ MAX_IGNORE_LINE = 2000
 
 def drop_ignored(text: str, compiled: list) -> str:
     """text without what the patterns match, for comparing two versions. Lines
-    left blank go too, so an ignored line that comes and goes is no change."""
+    left blank go too, so an ignored line that comes and goes is no change, and so do
+    the double spaces around an ignored word."""
     if not compiled:
         return text
     # Not in endless lines: "\d+ views" took a minute on 200,000 digits in one.
@@ -226,7 +227,7 @@ def drop_ignored(text: str, compiled: list) -> str:
     for rx in compiled:
         parts[::2] = [rx.sub('', part) for part in parts[::2]]
     text = ''.join(parts)
-    return '\n'.join(line.strip() for line in text.splitlines() if line.strip())
+    return '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
 
 
 def hash_text(text: str) -> str:

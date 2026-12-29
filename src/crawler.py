@@ -1,5 +1,6 @@
 import io
 import re
+import sqlite3
 import requests
 import logging
 import zlib
@@ -8,7 +9,7 @@ from bs4 import BeautifulSoup
 from lxml import etree
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from contextlib import contextmanager
@@ -522,6 +523,7 @@ class SiteWatcher:
         rows = cur.execute("SELECT * FROM Pages WHERE site_id=? ORDER BY last_checked IS NOT NULL, last_checked, id", (site_id,)).fetchall()
         conn.close()
         rows = self._without_twins(rows, root)
+        begun = datetime.now(timezone.utc).replace(tzinfo=None)
         archive_failures = 0
         site_delay = crawl_delay
         rules = {None: (parser, site_delay)}
@@ -659,7 +661,11 @@ class SiteWatcher:
                     else:
                         counts['failed'] += 1
                         db.set_page_status(page_id, 'failed (%s)' % (
-                            'empty or over 5 MB' if status == 200 else status or resp_headers.get(FAILURE, 'no answer')))
+                            'empty or over 5 MB' if status == 200 else status or resp_headers.get(FAILURE, 'no answer')),
+                            # Refused as one request too many: next time before the pages read in
+                            # this crawl, or a strict site serves the same ones every time, but
+                            # after those this crawl does not get to.
+                            checked=(begun + timedelta(microseconds=n)).isoformat() if status == 429 else None)
                     continue
             try:
                 if site_row['css_selector']:
@@ -813,7 +819,9 @@ class SiteWatcher:
                     cur.execute("UPDATE Sites SET last_crawled=?, status=? WHERE id=? AND root_url=?",
                                 (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), status, s['id'], s['root_url']))
                 conn.commit()
-            except Exception:
+            except Exception as e:
+                if isinstance(e, sqlite3.OperationalError):
+                    self.not_stored = e
                 # Without this the only trace of a failed crawl is status='error'
                 # in the Sites row, which is how a crash on the very first line of
                 # crawl_site went unnoticed while the site sat at 303 discovered

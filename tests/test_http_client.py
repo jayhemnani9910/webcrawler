@@ -223,10 +223,13 @@ def test_punycode_is_not_a_page_charset(monkeypatch):
     assert http_client.get('https://h.example/')[2] == 'café'
 
 
-@pytest.mark.parametrize('error, said', [('SSLError', 'bad certificate'), ('TooManyRedirects', 'redirects in circles'), ('ConnectionError', None)])
-def test_a_failed_get_says_why_where_that_helps(monkeypatch, error, said):
+@pytest.mark.parametrize('error, text, said', [
+    ('SSLError', '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expired', 'bad certificate'),
+    ('SSLError', '[SSL: WRONG_VERSION_NUMBER] wrong version number', None),
+    ('TooManyRedirects', 'Exceeded 30 redirects.', 'redirects in circles'), ('ConnectionError', 'x', None)])
+def test_a_failed_get_says_why_where_that_helps(monkeypatch, error, text, said):
     def fail(*args, **kwargs):
-        raise getattr(http_client.requests.exceptions, error)('x')
+        raise getattr(http_client.requests.exceptions, error)(text)
     monkeypatch.setattr(http_client.requests, 'get', fail)
     monkeypatch.setattr(http_client.time, 'sleep', lambda s: None)
     status, headers, _ = http_client.get('https://h.example/', retries=2)

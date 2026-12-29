@@ -209,7 +209,7 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
             logger.warning('GET %s failed (attempt %s): %s', url, attempt+1, e)
             time.sleep(1 + attempt)
     logger.error('GET %s failed after %s attempts: %s', url, retries, last_exc)
-    if isinstance(last_exc, requests.exceptions.SSLError):
+    if 'CERTIFICATE_VERIFY_FAILED' in str(last_exc):
         return 0, {FAILURE: 'bad certificate'}, ''
     if isinstance(last_exc, requests.exceptions.TooManyRedirects):
         return 0, {FAILURE: 'redirects in circles'}, ''
