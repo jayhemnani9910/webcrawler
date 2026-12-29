@@ -191,7 +191,8 @@ def main():
         from .ui import app
         host = f'[{args.host}]' if ':' in args.host else args.host
         try:
-            server = create_server(app, host=args.host, port=args.port)
+            # The feed reads X-Forwarded-Proto.
+            server = create_server(app, host=args.host, port=args.port, clear_untrusted_proxy_headers=False)
         except (OSError, ValueError) as e:
             sys.exit(f'web: cannot listen on {host}:{args.port}: {e}')
         print(f'web UI on http://{host}:{args.port}', flush=True)

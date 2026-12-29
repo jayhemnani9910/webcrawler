@@ -475,12 +475,15 @@ def feed():
     # Ids without the address this was read at: from another one, all would be new.
     ids = 'tag:localhost,2026:website-watcher/'
     add(root, 'id', ids + ('site/%d' % site_id if site else 'changes'))
-    add(root, 'link', rel='self', href=request.url)
+    # A proxy in front speaks https:// to the reader and http:// to this server.
+    https = request.headers.get('X-Forwarded-Proto', '').lower().startswith('https')
+    scheme = 'https' if https else request.scheme
+    add(root, 'link', rel='self', href=scheme + request.url[len(request.scheme):])
     add(root, 'updated', (rows[0]['detected_at'] if rows else '1970-01-01T00:00:00') + 'Z')
     add(ET.SubElement(root, '{%s}author' % atom), 'name', 'Website Watcher')
     for r in rows:
         entry = ET.SubElement(root, '{%s}entry' % atom)
-        link = url_for('version_view', version_id=r['page_version_new_id'], _external=True)
+        link = url_for('version_view', version_id=r['page_version_new_id'], _external=True, _scheme=scheme)
         add(entry, 'title', r['url'] or 'page %s' % r['page_id'])
         # With the time: version ids are used again once a site is removed.
         add(entry, 'id', '%sversion/%d/%s' % (ids, r['page_version_new_id'], r['detected_at']))

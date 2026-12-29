@@ -62,3 +62,10 @@ def test_feed_is_valid_atom_even_with_control_characters(client):
     assert ids[0] == ids[1] and len(set(ids[0])) == 3
     assert client.get('/feed.atom?site=99').status_code == 404
     assert client.get('/feed.atom?site=x').status_code == 404
+
+
+def test_feed_links_are_https_behind_a_proxy_that_is(client):
+    _change('https://c1.example', 'x', 'y')
+    for proto, scheme in (('https', 'https'), ('https, http', 'https'), ('http', 'http')):
+        feed = ET.fromstring(client.get('/feed.atom', headers={'X-Forwarded-Proto': proto}).data)
+        assert [e.get('href').partition(':')[0] for e in feed.iter(ATOM + 'link')] == [scheme] * 2
