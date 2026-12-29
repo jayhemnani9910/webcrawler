@@ -474,13 +474,17 @@ def set_read(version_id, read_as, read_from):
         conn.execute("UPDATE PageVersions SET read_as=?, read_from=? WHERE id=?", (read_as, read_from, version_id))
 
 
-def remove_site(site_id):
+def remove_site(site_id, root_url=None):
     """Delete a site with its pages, versions, changes and search rows. Returns
-    (pages, versions) deleted."""
+    (pages, versions) deleted, or None when the site with that id is not root_url:
+    ids are used again, and another one can have it since the question was asked."""
     conn = get_conn()
     try:
         cur = conn.cursor()
         cur.execute('BEGIN IMMEDIATE')
+        if root_url is not None and not cur.execute('SELECT 1 FROM Sites WHERE id=? AND root_url=?', (site_id, root_url)).fetchone():
+            conn.rollback()
+            return None
         versions = "(SELECT id FROM PageVersions WHERE site_id=?)"
         cur.execute("DELETE FROM Changes WHERE page_version_new_id IN %s OR page_version_old_id IN %s" % (versions, versions), (site_id, site_id))
         try:

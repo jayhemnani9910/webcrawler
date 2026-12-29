@@ -40,7 +40,7 @@ To run the web UI in Docker instead:
 
 ```bash
 docker build -t webcrawler .
-docker run --rm -p 127.0.0.1:1212:1212 -v webcrawler-data:/var/lib/website-watcher -e WPS_DB_PATH=/var/lib/website-watcher/watcher.db webcrawler
+docker run --rm -p 127.0.0.1:1212:1212 -v webcrawler-data:/var/lib/website-watcher -e WPS_DB_PATH=/var/lib/website-watcher/watcher.db -e WPS_KEYS_DIR=/var/lib/website-watcher/keys webcrawler
 ```
 
 Or run the web UI and a crawler that works every 2 hours, with the database, keys, anchors and logs on a named volume:
@@ -83,6 +83,7 @@ A public site cannot send the crawler into your own network. With `--browser`, a
 - With a selector copied from the browser: `tbody`, when the page's HTML leaves it out and the browser adds it. Take it out, and count with `nth-of-type`: `#main > table > tr:nth-of-type(2)` for the second row.
 - That two links lead to one page, where an old shop or forum puts a session number of its own naming (`osCsid=...`) into every link: its pages are new at each crawl, and one edit is told many times. `PHPSESSID`, `jsessionid` and long `sid`s are known. Watch single pages there with `--only-page`.
 - Pages whose links carry a bare umlaut or Cyrillic letter after the `?` (`/list?cat=Bücher`), where the site is not in UTF-8: the letter goes out in UTF-8, and an old shop may answer with its empty page. Written as `%FC` it works.
+- That only spaces are new, such as the indentation of a line of code.
 - That only the formatting is new, where a page is all `<span>`s (pasted from Word, say): neighbouring boxes are read as separate words, so a word made bold can bring a space, `Friday ,`, and its line counts as changed.
 - Menus (`<nav>`), unless a selector names one. Pages inside an iframe, text drawn as a picture, and values that only stand in an attribute.
 - With "main article only", which sites from older versions keep until switched on the edit page: whatever readability takes for no part of the article, hidden text mostly included. An edit can also move what it takes, and lines that did not change are then reported.

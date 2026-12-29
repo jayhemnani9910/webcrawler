@@ -147,8 +147,10 @@ def main():
                 answer = ''
             if answer.strip().lower() not in ('y', 'yes'):
                 sys.exit('nothing deleted')
-        n_pages, n_versions = db.remove_site(args.site_id)
-        print(f'removed {db.site_name(site)}: {n_pages} pages, {n_versions} versions')
+        removed = db.remove_site(args.site_id, site['root_url'])
+        if not removed:
+            sys.exit('nothing deleted: that site was removed meanwhile')
+        print(f'removed {db.site_name(site)}: {removed[0]} pages, {removed[1]} versions')
         return
     if args.cmd == 'status':
         conn = db.get_conn()

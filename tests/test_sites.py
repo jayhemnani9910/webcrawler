@@ -848,6 +848,20 @@ def test_www_links_use_the_rules_of_the_site(web, monkeypatch, login):
     assert dict(_all('SELECT url, status FROM Pages')) == {root: 'archived', prices: 'archived'}
 
 
+def test_an_old_question_does_not_delete_another_site(web, monkeypatch):
+    sw = crawler.SiteWatcher()
+    first = sw.add_site('https://first.example/a', only_page=True)
+
+    def answer(question):  # meanwhile, in another terminal
+        db.remove_site(first)
+        assert sw.add_site('https://second.example/b', only_page=True) == first
+        return 'y'
+    monkeypatch.setattr('builtins.input', answer)
+    with pytest.raises(SystemExit, match='nothing deleted'):
+        _cli(monkeypatch, 'remove-site', str(first))
+    assert _all('SELECT root_url FROM Sites') == [('https://second.example/b',)]
+
+
 def test_a_page_inside_this_network_is_not_read(web, monkeypatch):
     root, inside = 'https://pub.example', 'https://in.pub.example/router'
     web[root] = (200, _html('Home') + '<a href="%s">x</a>' % inside)
