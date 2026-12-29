@@ -1397,6 +1397,8 @@ def test_run_goes_on_when_nobody_reads_its_output(web, monkeypatch):
 def test_only_misread_letters_count_as_misread():
     assert utils.was_misread('Caf\u00c3\u00a9, \u00c2\u00a35', 'Café, £5')
     assert not utils.was_misread('Открыто в субботу', 'Открыто в воскресенье')
+    assert not utils.was_misread('Нет в наличии, 100', 'Есть, 100')
+    assert utils.was_misread('Есть, 100'.encode().decode('latin-1'), 'Есть, 100')
     assert not utils.was_misread('Café', 'Cafè') and not utils.was_misread('Café Â£5', 'Cafés £5')
 
 
@@ -1533,10 +1535,10 @@ def test_a_slow_webhook_gets_every_event(web, monkeypatch):
     assert posts[7:] == ['d', 'e'] and db.queued_webhooks() == []
 
 
-@pytest.mark.parametrize('last, code', [('COMMIT;', 0), ('ROLLBACK; -- due to errors', 1)])
-def test_a_broken_backup_is_not_called_complete(tmp_path, last, code):
+@pytest.mark.parametrize('check, last, code', [('ok', 'COMMIT;', 0), ('ok', 'ROLLBACK; -- due to errors', 1), ('malformed', 'COMMIT;', 1)])
+def test_a_broken_backup_is_not_called_complete(tmp_path, check, last, code):
     command = tmp_path / 'sqlite3'
-    command.write_text('#!/bin/sh\necho "BEGIN TRANSACTION;"\necho "%s"\n' % last)
+    command.write_text('#!/bin/sh\ncase "$*" in *quick_check*) echo %s;; *) echo "%s";; esac\n' % (check, last))
     command.chmod(0o755)
     (tmp_path / 'w.db').write_text('x')
     env = {'PATH': '%s:%s' % (tmp_path, os.environ['PATH']), 'WPS_DB_PATH': str(tmp_path / 'w.db'), 'BACKUP_DIR': str(tmp_path / 'b')}

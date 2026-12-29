@@ -13,9 +13,10 @@ mkdir -p "$BACKUP_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 OUT="$BACKUP_DIR/watcher.db.$TS.sql"
 echo "Backing up $DB_PATH to $OUT"
-sqlite3 -cmd '.timeout 30000' "$DB_PATH" .dump > "$OUT"
-# .dump says nothing when the database is locked or damaged, it only ends in ROLLBACK.
-if [ "$(tail -n 1 "$OUT")" != "COMMIT;" ]; then
+CHECK="$(sqlite3 -cmd '.timeout 30000' "$DB_PATH" 'PRAGMA quick_check(1);' 2>&1)" || true
+sqlite3 -cmd '.timeout 30000' "$DB_PATH" .dump > "$OUT" || CHECK=failed
+# .dump of a locked or damaged database often looks fine, it only ends in ROLLBACK.
+if [ "$CHECK" != "ok" ] || [ "$(tail -n 1 "$OUT")" != "COMMIT;" ]; then
   rm -f "$OUT"
   echo "Backup FAILED: $DB_PATH is locked or damaged" >&2
   exit 1

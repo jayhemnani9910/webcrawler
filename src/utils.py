@@ -190,8 +190,11 @@ def compile_ignore_patterns(patterns: str) -> list:
 
 def was_misread(old: str, new: str) -> bool:
     """True when old is new with its letters outside English misread, as older versions
-    did on some pages: "£5" was stored as "Â£5". Each such letter became two or more,
-    so an edit in Russian, say, does not look like that."""
+    did on some pages: "£5" was stored as "Â£5". Each such letter became two or more
+    West European ones, so old text with Russian in it, say, was read right."""
+    if not all(ord(c) < 256 or c == '\ufffd' or c.encode('cp1252', 'ignore') for c in old):
+        return False
+
     def parts(text):
         plain = [c for c in text if c.isascii() and not c.isspace()]
         return plain, sum(not c.isascii() for c in text)
