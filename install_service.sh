@@ -47,6 +47,9 @@ EOF
 for setting in "WPS_LOG_DIR=$DATA_DIR/logs" "WPS_KEYS_DIR=$DATA_DIR/keys" "WPS_ANCHOR_DIR=$DATA_DIR/anchors"; do
   grep -q "^${setting%%=*}=" "$ENV_FILE" || printf '\n%s\n' "$setting" >> "$ENV_FILE"
 done
+# A webhook address or the admin token goes in there; not for every user to read.
+chown root:website-watcher "$ENV_FILE"
+chmod 640 "$ENV_FILE"
 
 # The unit ships with __BASEDIR__ and __PYTHON__ placeholders because it has to
 # point at wherever this repo was installed, which only this script knows.
