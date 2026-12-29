@@ -29,6 +29,7 @@ def js_site(tmp_path, monkeypatch):
                 self.end_headers()
                 return
             body, kind = {'/loop': (b'<p>x</p><script>onload = () => setTimeout(() => { while (1); }, 300)</script>', 'text/html'),
+                          '/spa': (b'<p>List</p><script>history.replaceState(null, "", "/two")</script>', 'text/html'),
                           '/moves': (b'<p>Public</p><script>onload = () => setTimeout(() => { location = "/hop" }, 200)</script>', 'text/html'),
                           '/': (JS_PAGE, 'text/html'), '/data': (self.data.encode(), 'text/plain'),
                           '/two': (b'<p>Second page</p>', 'text/html'),
@@ -121,3 +122,10 @@ def test_a_script_cannot_move_a_public_page_to_a_private_one(js_site, monkeypatc
     with browser.Browser('test') as b:
         assert b.get(js_site.root + '/two')[0] == 200
         assert b.get(js_site.root + '/moves') == (0, {}, '')
+
+
+def test_a_rewritten_address_bar_is_not_a_redirect(js_site):
+    _needs_browser()
+    with browser.Browser('test') as b:
+        assert b.get(js_site.root + '/spa')[1]['x-final-url'] == js_site.root + '/spa'
+        assert b.get(js_site.root + '/moved')[1]['x-final-url'] == js_site.root + '/two'

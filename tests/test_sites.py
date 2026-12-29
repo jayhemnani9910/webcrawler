@@ -696,3 +696,24 @@ def test_not_modified_after_a_redirect_is_gone_too(web, monkeypatch):
 def test_login_addresses(path, login):
     from urllib.parse import urlparse
     assert bool(crawler.LOGIN_PATH.search(urlparse(path).path)) is login
+
+
+@pytest.mark.parametrize('known', [True, False])
+def test_a_page_that_always_redirected_is_followed(web, monkeypatch, known):
+    """/latest leads to each new issue; the homepage links the issue from then on."""
+    root, sent = 'https://mag.example', []
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append((c['event'], c['page_url'])))
+    web[root] = (200, _html('Home') + '<a href="/latest">l</a>')
+    web[root + '/latest'] = (200, _html('Issue 1'), root + '/issue/1')
+    _sites_crawl(root)
+    if not known:  # stored before read_from was
+        conn = db.get_conn()
+        conn.execute('UPDATE PageVersions SET read_from=NULL')
+        conn.commit()
+        conn.close()
+    for n in (2, 3):
+        web[root] = (200, _html('Home') + '<a href="/latest">l</a><a href="/issue/%d"></a>' % n)
+        web[root + '/latest'] = (200, _html('Issue %d' % n), root + '/issue/%d' % n)
+        web[root + '/issue/%d' % n] = (200, _html('Issue %d' % n))
+        crawler.SiteWatcher().run_cycle()
+    assert sent == [('changed', root + '/latest')] * 2

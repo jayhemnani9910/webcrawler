@@ -538,14 +538,14 @@ class SiteWatcher:
                 if status == 200 and body:
                     html = body
                     final_url = resp_headers.get(FINAL_URL) or url
-                    if self._is_elsewhere(site_row, page_id, url, final_url):
+                    if self._is_elsewhere(site_row, row, last_ver, final_url):
                         counts['unreadable'] += 1
                         self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
                         continue
                     plain = content_type.startswith('text/plain')
                 elif status == 304:
                     # not modified
-                    if self._is_elsewhere(site_row, page_id, url, resp_headers.get(FINAL_URL) or url):
+                    if self._is_elsewhere(site_row, row, last_ver, resp_headers.get(FINAL_URL) or url):
                         counts['unreadable'] += 1
                         self._page_gone(row, last_ver, 'redirects to %s' % resp_headers[FINAL_URL], archived_at)
                         continue
@@ -603,10 +603,11 @@ class SiteWatcher:
             new_seen = utils.drop_ignored(text, ignore)
             # A page read in a new way is not a changed page: store it, report nothing.
             read_as = db.reading_settings(site_row)
+            read_from = '' if utils.normalize_url(final_url, urlparse(root).netloc) == row['normalized_url'] else final_url
             reread = bool(last_ver and last_ver['read_as'] and last_ver['read_as'] != read_as)
             if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
-                if last_ver['read_as'] != read_as:
-                    db.set_read_as(last_ver['id'], read_as)
+                if (last_ver['read_as'], last_ver['read_from']) != (read_as, read_from):
+                    db.set_read(last_ver['id'], read_as, read_from)
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
@@ -631,7 +632,7 @@ class SiteWatcher:
                 change = (last_ver['id'], added, removed, new_images)
             new_vid = db.insert_version_with_change(site_id, page_id, archived_at, text, h, images,
                                                     signature=signature, content_hash_chain=chain, change=change,
-                                                    envelope=record, prev_vid=last_ver['id'] if last_ver else None, read_as=read_as)
+                                                    envelope=record, prev_vid=last_ver['id'] if last_ver else None, read_as=read_as, read_from=read_from)
             if new_vid is None:
                 logger.info('Another crawl stored a version of %s first, skipping', url)
                 continue
@@ -726,18 +727,23 @@ class SiteWatcher:
                            'added': '', 'removed': '', 'new_image_urls': []})
 
     @staticmethod
-    def _is_elsewhere(site_row, page_id, url, final_url):
-        """True when a redirect led to a login form or to another watched page. Its
-        text was stored under the old address: a deleted post "changed" into the
-        homepage, and every later edit there was reported twice."""
+    def _is_elsewhere(site_row, page_row, last_ver, final_url):
+        """True when a redirect led to a login form, or a page that used to answer by
+        itself now redirects to another watched page. Its text was stored under the
+        old address: a deleted post "changed" into the homepage, and every later edit
+        there was reported twice. One that always redirected ("/latest", "/" to
+        "/en/") is followed, as is one stored before this was written down."""
+        url = page_row['url']
         if final_url == url:
             return False
         if LOGIN_PATH.search(urlparse(final_url).path) and not LOGIN_PATH.search(urlparse(url).path):
             return True
+        if last_ver and last_ver['read_from'] != '':
+            return False
         other = db.find_page(site_row['id'], utils.normalize_url(final_url, urlparse(site_row['normalized_root']).netloc))
         # Whatever that page's status says, it answered just now. Only one that may not
         # be read is no use as the place to watch this text.
-        return bool(other and other['id'] != page_id and other['status'] != 'blocked by robots.txt')
+        return bool(other and other['id'] != page_row['id'] and other['status'] != 'blocked by robots.txt')
 
     @staticmethod
     def _settings(row):

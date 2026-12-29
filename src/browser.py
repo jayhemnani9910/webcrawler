@@ -80,8 +80,8 @@ class Browser:
         when the page did not load; the html is empty when it is not a web page."""
         from playwright.sync_api import Error, TimeoutError
         page = self._context.new_page()
-        statuses = []  # of the page itself, redirects included
-        page.on('response', lambda r: statuses.append(r.status)
+        answers = []  # (status, url) of the page itself, redirects included
+        page.on('response', lambda r: answers.append((r.status, r.url))
                 if r.request.is_navigation_request() and r.frame == page.main_frame else None)
         try:
             if not self._is_private(url):
@@ -111,13 +111,14 @@ class Browser:
             if len(html) > MAX_BODY_BYTES:
                 logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)
                 return r.status, headers, ''
-            return r.status, {**headers, FINAL_URL: page.url}, html
+            # Not page.url: scripts rewrite the address bar without going anywhere.
+            return r.status, {**headers, FINAL_URL: answers[-1][1] if answers else r.url}, html
         except Error as e:
             if 'Download is starting' in str(e):
                 return 200, {'content-type': 'application/octet-stream'}, ''
-            if statuses and statuses[-1] >= 400:
+            if answers and answers[-1][0] >= 400:
                 # An error answer with an empty body makes goto fail.
-                return statuses[-1], {}, ''
+                return answers[-1][0], {}, ''
             logger.warning('Browser could not load %s: %s', url, str(e).splitlines()[0])
             return 0, {}, ''
         finally:

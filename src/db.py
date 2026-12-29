@@ -171,12 +171,14 @@ def init_db():
             cur.execute("ALTER TABLE PageVersions ADD COLUMN envelope TEXT")
         except sqlite3.OperationalError:
             pass  # another process added it first
-    if 'read_as' not in pv_cols:
-        # The site's reading_settings at the time; NULL on rows from before.
-        try:
-            cur.execute("ALTER TABLE PageVersions ADD COLUMN read_as TEXT")
-        except sqlite3.OperationalError:
-            pass  # another process added it first
+    # read_as: the site's reading_settings at the time. read_from: the address a
+    # redirect led to, '' for none. Both NULL on rows from before.
+    for col in ('read_as', 'read_from'):
+        if col not in pv_cols:
+            try:
+                cur.execute("ALTER TABLE PageVersions ADD COLUMN %s TEXT" % col)
+            except sqlite3.OperationalError:
+                pass  # another process added it first
     # add cultural significance and preservation metrics tables
     try:
         cur.execute("ALTER TABLE Sites ADD COLUMN cultural_significance_score REAL DEFAULT 0.0")
@@ -356,9 +358,9 @@ def read_pages_anew(cur, old_site):
     cur.execute("UPDATE PageVersions SET read_as=? WHERE site_id=? AND read_as IS NULL", (reading_settings(old_site), old_site['id']))
 
 
-def set_read_as(version_id, read_as):
+def set_read(version_id, read_as, read_from):
     conn = get_conn()
-    conn.execute("UPDATE PageVersions SET read_as=? WHERE id=?", (read_as, version_id))
+    conn.execute("UPDATE PageVersions SET read_as=?, read_from=? WHERE id=?", (read_as, read_from, version_id))
     conn.commit()
     conn.close()
 
@@ -468,7 +470,7 @@ def insert_page_version(site_id, page_id, archived_at, content_text, content_has
     return vid
 
 
-def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None, envelope=None, prev_vid=None, read_as=None):
+def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None, envelope=None, prev_vid=None, read_as=None, read_from=None):
     """Store a version, its search row and, when `change` = (old_vid, added, removed,
     new_image_urls) is given, its Changes row in one transaction. Committed one by
     one, a crash after the version left it with no change, and the next crawl saw
@@ -485,7 +487,7 @@ def insert_version_with_change(site_id, page_id, archived_at, content_text, cont
             conn.rollback()
             return None
         vid = _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, envelope=envelope)
-        cur.execute('UPDATE PageVersions SET read_as=? WHERE id=?', (read_as, vid))
+        cur.execute('UPDATE PageVersions SET read_as=?, read_from=? WHERE id=?', (read_as, read_from, vid))
         if change:
             old_vid, added, removed, new_images = change
             _insert_change(cur, old_vid, vid, added, removed, new_images)
