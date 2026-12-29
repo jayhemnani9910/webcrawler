@@ -235,7 +235,8 @@ def main():
             if sw.run_cycle() is False:
                 say('Another crawl is still running, nothing done')
                 return
-            say('Crawl cycle completed')
+            if not sw.not_stored:
+                say('Crawl cycle completed')
             conn = db.get_conn()
             for s in conn.execute("SELECT * FROM Sites s WHERE active=1 AND (status!='ok'"
                                   " OR EXISTS (SELECT 1 FROM Pages WHERE site_id=s.id AND status='pending'))").fetchall():
@@ -248,6 +249,8 @@ def main():
                 say(f"{len(urls)} change{'' if len(urls) == 1 else 's'}, `changes` shows them:")
                 for url in urls:
                     say(printable(f'  {url}'))
+            if sw.not_stored:
+                raise sqlite3.OperationalError(f'{sw.not_stored}. Not everything was stored')
         if args.once:
             try:
                 job()
@@ -259,8 +262,9 @@ def main():
             start = time.time()
             try:
                 job()
-            except Exception:
+            except Exception as e:
                 logging.getLogger(__name__).exception('The crawl cycle failed; the next one is in 2 hours')
+                say(f'The crawl cycle failed: {e}. The next one is in 2 hours')
             # After a cycle that took longer than that, the next full turn: never without a break.
             turns = max(0, time.time() - start) // CYCLE_SECONDS + 1
             wait_until(start + turns * CYCLE_SECONDS)

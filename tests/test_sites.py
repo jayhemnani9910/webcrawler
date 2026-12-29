@@ -1920,3 +1920,23 @@ def test_last_crawl_is_said_to_be_utc(web, monkeypatch, capsys):
         assert when.encode() in app.test_client().get(page).data
     behind_a_proxy = app.test_client().post('/site/1/edit', headers={'Origin': 'https://watch.example'}, data={})
     assert behind_a_proxy.status_code == 403 and b'proxy_set_header Host' in behind_a_proxy.data
+
+
+def test_a_full_disk_is_said_by_run(web, monkeypatch, capsys):
+    page = 'https://full.example/a'
+    web[page] = (200, _html('Old'))
+    crawler.SiteWatcher().add_site(page, only_page=True)
+    _cli(monkeypatch, 'run', '--once')
+    web[page] = (200, _html('New'))
+    capsys.readouterr()
+
+    def full():
+        raise sqlite3.OperationalError('database or disk is full')
+    with monkeypatch.context() as m:
+        m.setattr(db, 'writing', full)
+        with pytest.raises(SystemExit, match='disk is full. Not everything was stored'):
+            _cli(monkeypatch, 'run', '--once')
+    out = capsys.readouterr().out
+    assert 'completed' not in out
+    _cli(monkeypatch, 'run', '--once')
+    assert (out + capsys.readouterr().out).count('1 change,') == 1  # told once, now or then

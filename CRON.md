@@ -9,4 +9,4 @@ Add the following to your crontab (edit via `crontab -e`). `python3` must be the
 
 Systemd timer is preferred for nicer integration. See `systemd/` folder for examples.
 
-`sudo ./install_service.sh` installs that timer. The service then has its own settings (`/etc/default/website-watcher`) and its own database (`/var/lib/website-watcher/watcher.db`), so sites added with a plain `add-site` in the checkout are not in it. The script prints the command that adds one.
+`sudo ./install_service.sh` installs that timer. The service then has its own settings (`/etc/default/website-watcher`) and its own database (`/var/lib/website-watcher/watcher.db`), so sites added with a plain `add-site` in the checkout are not in it. The script prints the command that adds one. For `--browser` its user needs a browser too: an installed Chrome, or `sudo runuser -u website-watcher -- env HOME=/var/lib/website-watcher /path/to/webcrawler/.venv/bin/playwright install chromium`.

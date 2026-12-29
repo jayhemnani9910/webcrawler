@@ -20,7 +20,7 @@ except ImportError:  # Windows
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, TooSlow, get as http_get, get_file, is_private, within
+from .http_client import FAILURE, FINAL_URL, TooSlow, get as http_get, get_file, is_private, within
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -342,6 +342,7 @@ class SiteWatcher:
         db.init_db()
         # track last request time per host to respect crawl-delay
         self._last_request_time = {}
+        self.not_stored = None  # the error when the database took nothing more in this cycle, a full disk say
 
     def _get_site_user_agent(self, site_id):
         conn = db.get_conn()
@@ -658,7 +659,7 @@ class SiteWatcher:
                     else:
                         counts['failed'] += 1
                         db.set_page_status(page_id, 'failed (%s)' % (
-                            'empty or over 5 MB' if status == 200 else status or 'no answer'))
+                            'empty or over 5 MB' if status == 200 else status or resp_headers.get(FAILURE, 'no answer')))
                     continue
             try:
                 if site_row['css_selector']:
@@ -777,6 +778,7 @@ class SiteWatcher:
                 logger.warning('Another crawl is still running, skipping this one')
                 return False
             db.check_writable()
+            self.not_stored = None
             send_queued_webhooks()
             self._crawl_active_sites()
             send_queued_webhooks()
@@ -829,8 +831,9 @@ class SiteWatcher:
             if self._current_page:
                 # Counts as checked, or the page that broke the crawl comes first next time too.
                 db.set_page_status(self._current_page, 'failed (error, see the log)')
-        except Exception:
+        except Exception as e:
             # The database itself is locked or full. The other sites still get their turn.
+            self.not_stored = e
             logger.exception('Could not store the failure of site id=%s', site_row['id'])
 
     @staticmethod

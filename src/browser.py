@@ -85,7 +85,7 @@ class Browser:
                 else:
                     raise BrowserMissing('no browser found, run: playwright install chromium') from own
                 logger.warning('The browser does not start: %s', why)
-                raise BrowserMissing('the browser does not start, the log says why; often helps: sudo playwright install-deps chromium') from why
+                raise BrowserMissing('the browser does not start, the log says why; often helps: playwright install-deps chromium') from why
 
     def __exit__(self, *exc):
         try:

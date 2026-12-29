@@ -221,3 +221,13 @@ def test_the_body_of_a_redirect_is_not_read(raw_server):
 def test_punycode_is_not_a_page_charset(monkeypatch):
     _serve(monkeypatch, [_resp(200, 'café'.encode(), 'text/html; charset=punycode')])
     assert http_client.get('https://h.example/')[2] == 'café'
+
+
+@pytest.mark.parametrize('error, said', [('SSLError', 'bad certificate'), ('TooManyRedirects', 'redirects in circles'), ('ConnectionError', None)])
+def test_a_failed_get_says_why_where_that_helps(monkeypatch, error, said):
+    def fail(*args, **kwargs):
+        raise getattr(http_client.requests.exceptions, error)('x')
+    monkeypatch.setattr(http_client.requests, 'get', fail)
+    monkeypatch.setattr(http_client.time, 'sleep', lambda s: None)
+    status, headers, _ = http_client.get('https://h.example/', retries=2)
+    assert status == 0 and headers.get(http_client.FAILURE) == said

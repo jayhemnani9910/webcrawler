@@ -30,6 +30,8 @@ BROWSER_CODECS = {'iso8859-1': 'cp1252', 'ascii': 'cp1252', 'shift_jis': 'cp932'
 NOT_CHARSETS = ('punycode', 'idna', 'utf-7', 'unicode-escape', 'raw-unicode-escape')
 # Added to the response headers: the address that answered, after redirects.
 FINAL_URL = 'x-final-url'
+# In the headers of an answer with status 0: why, where the owner can use it.
+FAILURE = 'x-failure'
 
 
 def _is_text_type(content_type: str) -> bool:
@@ -207,4 +209,8 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
             logger.warning('GET %s failed (attempt %s): %s', url, attempt+1, e)
             time.sleep(1 + attempt)
     logger.error('GET %s failed after %s attempts: %s', url, retries, last_exc)
+    if isinstance(last_exc, requests.exceptions.SSLError):
+        return 0, {FAILURE: 'bad certificate'}, ''
+    if isinstance(last_exc, requests.exceptions.TooManyRedirects):
+        return 0, {FAILURE: 'redirects in circles'}, ''
     return 0, {}, ''
