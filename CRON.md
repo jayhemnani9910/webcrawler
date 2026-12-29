@@ -1,6 +1,6 @@
 Cron example (runs every 2 hours):
 
-Add the following to your crontab (edit via `crontab -e`). `python3` must be the one the requirements are installed for: with a virtual environment, write its full path, e.g. `/path/to/webcrawler/.venv/bin/python`. Cron does not know what you `export` in a shell: if you use `WPS_DB_PATH` or another variable, put it on the line too, before `python3`, or cron works with another, empty database. Cron ends a line at a `%`: write `\%` for one, in a webhook address say.
+Add the following to your crontab (edit via `crontab -e`). `python3` must be the one the requirements are installed for: with a virtual environment, write its full path, e.g. `/path/to/webcrawler/.venv/bin/python`. Cron does not know what you `export` in a shell: if you use `WPS_DB_PATH` or another variable, put it on the line too, before `python3`, or cron works with another, empty database. Put quotes around a webhook address: `WPS_WEBHOOK_URL='https://...'`. Cron ends a line at a `%`: write `\%` for one, in a webhook address say.
 
 ```
 # Run watcher every 2 hours
