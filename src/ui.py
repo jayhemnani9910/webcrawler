@@ -3,8 +3,10 @@ from markupsafe import Markup, escape
 from urllib.parse import quote
 from . import db, utils
 import hashlib
+import json
 import os
 import re
+import xml.etree.ElementTree as ET
 try:
   from prometheus_client import generate_latest, Counter, CollectorRegistry, CONTENT_TYPE_LATEST
   PROM_AVAILABLE = True
@@ -70,11 +72,15 @@ def _page(title, body):
   textarea { width: 100%; max-width: 40rem; box-sizing: border-box; font-family: ui-monospace, monospace; }
   input, button, select { font: inherit; padding: .25rem .5rem; }
   li { margin-bottom: .25rem; }
+  .change { margin-bottom: 1.5rem; }
+  .change pre { white-space: pre-wrap; margin: .25rem 0; padding: .5rem; border-left: 4px solid; }
+  .change .removed { background: #fdecea; border-color: #b3261e; }
+  .change .added { background: #e8f5e9; border-color: #2e7d32; }
   .facets { display: flex; flex-wrap: wrap; gap: 2rem; }
 </style>
 </head>
 <body>
-<nav><a href="/">Sites</a><a href="/search">Search</a></nav>
+<nav><a href="/">Sites</a><a href="/changes">Changes</a><a href="/search">Search</a></nav>
 ''' + body + '''
 </body>
 </html>
@@ -93,7 +99,7 @@ INDEX_TMPL = _page('Watched sites', '''
 
 SITE_TMPL = _page('Site', '''
 <h1>Site {{site_name(site)}}</h1>
-<p>Last crawled: {{site.last_crawled ~ ' UTC' if site.last_crawled else 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
+<p>Last crawled: {{site.last_crawled ~ ' UTC' if site.last_crawled else 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/changes">changes</a> — <a href="/site/{{site.id}}/edit">edit</a></p>
 {% if not site.use_browser and pages|selectattr('status', 'in', ('no text', 'no text in the watched part'))|list %}
 <p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.{% if site.css_selector %} Or the CSS selector finds nothing there.{% elif not site.whole_page %} Or they have no main article: watch the whole page then.{% endif %}</p>
 {% endif %}
@@ -385,6 +391,79 @@ def page_view(page_id):
     return render_template_string(PAGE_TMPL, page=page, versions=versions)
 
 
+CHANGES_TMPL = _page('Changes', '''
+<h1>Changes{% if site %} on {{site_name(site)}}{% endif %}</h1>
+{% if not changes %}<p>{{'No more changes.' if page > 1 else 'No changes yet. A change shows up here when a crawl finds different text on a page it has seen before.'}}</p>{% endif %}
+{% for c in changes %}
+<div class="change">
+  <a href="/page/{{c.page_id}}">{{c.url or 'page ' ~ c.page_id}}</a><br>
+  <small>{{c.detected_at[:16]|replace('T', ' ')}} UTC — <a href="/version/{{c.page_version_old_id}}">before</a> — <a href="/version/{{c.page_version_new_id}}">after</a></small>
+  {% if c.removed_text %}<pre class="removed" aria-label="Removed">{% for line in c.removed_text.splitlines() %}- {{line}}
+{% endfor %}</pre>{% endif %}
+  {% if c.added_text %}<pre class="added" aria-label="Added">{% for line in c.added_text.splitlines() %}+ {{line}}
+{% endfor %}</pre>{% endif %}
+  {% for url in c.images %}<small>New image: {{url}}</small><br>{% endfor %}
+</div>
+{% endfor %}
+<p>{% if page > 1 %}<a href="?page={{page - 1}}">Newer</a>{% endif %} {% if more %}<a href="?page={{page + 1}}">Older</a>{% endif %}</p>
+<p><a href="{{'/site/%d'|format(site.id) if site else '/'}}">Back</a> — <a href="/feed.atom{{'?site=%d'|format(site.id) if site else ''}}">Atom feed</a></p>
+''')
+
+CHANGES_PER_PAGE = 20
+
+
+def _site_or_404(site_id):
+    conn = db.get_conn()
+    site = conn.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
+    conn.close()
+    return site or abort(404)
+
+
+@app.route('/changes')
+@app.route('/site/<int:site_id>/changes')
+def changes_view(site_id=None):
+    site = _site_or_404(site_id) if site_id is not None else None
+    page = min(max(request.args.get('page', 1, type=int), 1), 10000)
+    # One extra row tells whether there is an older page.
+    rows = db.recent_changes(site_id, CHANGES_PER_PAGE + 1, (page - 1) * CHANGES_PER_PAGE)
+    changes = [{**r, 'images': json.loads(r['new_image_urls'] or '[]')} for r in rows[:CHANGES_PER_PAGE]]
+    return render_template_string(CHANGES_TMPL, site=site, changes=changes, page=page, more=len(rows) > CHANGES_PER_PAGE)
+
+
+@app.route('/feed.atom')
+def feed():
+    """The latest changes as an Atom feed, for one site with ?site=<id>."""
+    site_id = request.args.get('site', type=int)
+    if request.args.get('site') and site_id is None:
+        abort(404)
+    site = _site_or_404(site_id) if site_id is not None else None
+    atom = 'http://www.w3.org/2005/Atom'
+    ET.register_namespace('', atom)
+
+    def add(parent, tag, text=None, **attrs):
+        el = ET.SubElement(parent, '{%s}%s' % (atom, tag), attrs)
+        # Characters XML forbids would make the whole feed unreadable.
+        el.text = text and re.sub('[^\\t\\n\\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]', '', text)
+
+    root = ET.Element('{%s}feed' % atom)
+    rows = db.recent_changes(site_id, 50)
+    add(root, 'title', 'Changes on ' + db.site_name(site) if site else 'Website Watcher changes')
+    add(root, 'id', request.url)
+    add(root, 'link', rel='self', href=request.url)
+    add(root, 'updated', (rows[0]['detected_at'] if rows else '1970-01-01T00:00:00') + 'Z')
+    add(ET.SubElement(root, '{%s}author' % atom), 'name', 'Website Watcher')
+    for r in rows:
+        entry = ET.SubElement(root, '{%s}entry' % atom)
+        link = url_for('version_view', version_id=r['page_version_new_id'], _external=True)
+        add(entry, 'title', r['url'] or 'page %s' % r['page_id'])
+        add(entry, 'id', link)
+        add(entry, 'link', href=link)
+        add(entry, 'updated', r['detected_at'] + 'Z')
+        lines = ['- ' + x for x in (r['removed_text'] or '').splitlines()] + ['+ ' + x for x in (r['added_text'] or '').splitlines()]
+        add(entry, 'content', '\n'.join(lines) or 'New images', type='text')
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True), 200, {'Content-Type': 'application/atom+xml; charset=utf-8'}
+
+
 @app.route('/version/<int:version_id>')
 def version_view(version_id):
     conn = db.get_conn()
@@ -576,5 +655,4 @@ def api_merkle_pull():
     conn.close()
     if not row:
         return {'site_id': site, 'root': '', 'tree_blob': {}}
-    import json
     return {'site_id': row['site_id'], 'root': row['tree_root'], 'tree_blob': json.loads(row['tree_blob'])}

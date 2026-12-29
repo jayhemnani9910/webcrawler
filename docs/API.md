@@ -25,6 +25,13 @@ Endpoints
   another host gets 403, so a page on another site cannot submit the form. The
   user agent is trimmed; one with control or non-Latin-1 characters gets a 400.
 
+/changes (GET), /site/<id>/changes (GET)
+- Web UI: detected changes, newest first, 20 per page (`page`): page URL, time,
+  removed and added lines, new images, and links to the version before and after.
+
+/feed.atom (GET)
+- The latest 50 changes as an Atom feed. `site=<id>` limits it to one site.
+
 /search (GET)
 - Web UI: full-text search form and results, with site/date facets and pagination.
   Each result names its page URL and links to `/version/<id>`. Paging keeps the

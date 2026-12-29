@@ -112,6 +112,8 @@ A public site cannot send the crawler into your own network. With `--browser`, a
 | `/` | Watched sites with page counts and last crawl time |
 | `/site/<id>` | Pages of a site and how many versions each has |
 | `/site/<id>/edit` | Turn a site on or off, set its user agent, crawl delay, text to watch and ignore patterns |
+| `/changes`, `/site/<id>/changes` | What changed, newest first, with the removed and added lines |
+| `/feed.atom` | The latest 50 changes as an Atom feed; `?site=<id>` for one site |
 | `/search` | Search with site and month facets, paginated; each hit names its page and links to the stored version |
 | `/page/<id>` | A page's stored versions, newest first |
 | `/version/<id>` | One stored version of a page, with links to the older and newer one |

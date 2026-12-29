@@ -17,6 +17,7 @@ There are no tagged releases yet.
 - `WPS_WEBHOOK_URL`: each detected change is POSTed there as JSON.
 - Each site shows how its last crawl went: ok, partial or error.
 - `run --once` crawls one time and exits. The systemd unit and the cron line use it.
+- `/changes` and `/site/<id>/changes` list the detected changes in the web UI, and `/feed.atom` has them as a feed.
 - `changes` shows what changed, and `run` lists the changed pages after each cycle.
 - Webhook calls that failed are sent again at the next cycle.
 - `/api/search` takes `site`, `date`, `limit` and `offset`, and returns the `total`.
