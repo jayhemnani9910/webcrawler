@@ -414,8 +414,10 @@ class SiteWatcher:
         for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
             db.upsert_page(site_id, u, norm)
+        for u in pages_to_watch(root, [url]):
+            typed_page = db.upsert_page(site_id, u, utils.normalize_url(u, urlparse(root).netloc))
         with db.writing() as conn:
-            conn.execute('UPDATE Pages SET typed=1 WHERE site_id=? AND normalized_url=?', (site_id, utils.normalize_url(url, urlparse(root).netloc)))
+            conn.execute('UPDATE Pages SET typed=1 WHERE id=?', (typed_page,))
         return site_id
 
     def crawl_site(self, site_row):

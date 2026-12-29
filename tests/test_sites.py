@@ -1597,12 +1597,13 @@ def test_the_page_typed_is_watched_with_its_site(web):
     assert [r[0] for r in _all("SELECT url FROM Pages WHERE status='archived'")] == ['https://docs.example/docs/']
 
 
-def test_the_page_typed_may_come_up_later(web):
+@pytest.mark.parametrize('typed', ['https://soon.example/jobs/', 'http://soon.example/jobs/'])
+def test_the_page_typed_may_come_up_later(web, typed):
     web['https://soon.example'] = (200, _html('Home'))
     sw = crawler.SiteWatcher()
     sw.add_site('https://soon.example')
     sw.run_cycle()
-    sw.add_site('https://soon.example/jobs/')
+    sw.add_site(typed)
     sw.run_cycle()
     sw.run_cycle()
     assert _all("SELECT url, status FROM Pages WHERE url LIKE '%jobs%'") == [('https://soon.example/jobs/', 'gone (404)')]
