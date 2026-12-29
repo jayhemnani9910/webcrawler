@@ -38,9 +38,7 @@ def id_too_large(e):
 def _require_admin():
     """Gate the /admin/* routes behind a shared secret.
 
-    These routes read operational state and, in the case of crisis_mode, change
-    it. They had no authentication of any kind, so anyone who could reach the
-    port could flip crisis mode. The token comes from WPS_ADMIN_TOKEN; when that
+    These routes read operational state. The token comes from WPS_ADMIN_TOKEN; when that
     is unset the routes refuse rather than defaulting open, because an
     unconfigured deployment is exactly the one most likely to be exposed.
 
@@ -515,57 +513,6 @@ def admin_metrics():
     return jsonify({'sites': sites, 'pages': pages, 'page_versions': pvs, 'changes': changes})
 
 
-@app.route('/admin/global_preservation_health')
-def global_preservation_health():
-    denied = _require_admin()
-    if denied:
-        return denied
-    conn = db.get_conn()
-    cur = conn.cursor()
-    # aggregate preservation metrics
-    avg_survival = cur.execute('SELECT AVG(knowledge_survival_rate) as avg FROM PreservationMetrics').fetchone()['avg']
-    top_sites = cur.execute('SELECT id, normalized_root, cultural_significance_score FROM Sites ORDER BY cultural_significance_score DESC LIMIT 10').fetchall()
-    forest_count = cur.execute('SELECT COUNT(*) as c FROM MerkleForest').fetchone()['c']
-    conn.close()
-    top = [{'id': s['id'], 'root': s['normalized_root'], 'score': s['cultural_significance_score']} for s in top_sites]
-    return jsonify({'avg_knowledge_survival_rate': avg_survival or 0.0, 'top_sites_by_cultural_significance': top, 'merkle_forest_count': forest_count})
-
-
-@app.route('/admin/crisis_mode', methods=['GET', 'POST'])
-def admin_crisis_mode():
-    denied = _require_admin()
-    if denied:
-        return denied
-    conn = db.get_conn()
-    cur = conn.cursor()
-    if request.method == 'POST':
-        json_body = request.get_json(silent=True) if request.is_json else None
-        if request.is_json and not isinstance(json_body, dict):
-            conn.close()
-            return jsonify({'error': 'JSON body must be an object'}), 400
-        action = request.form.get('action') or (json_body.get('action') if json_body else None)
-        note = request.form.get('note') or (json_body.get('note') if json_body else None)
-        if action == 'activate':
-            cur.execute("INSERT INTO CrisisStatus (active, activated_at, note) VALUES (1, datetime('now'), ?)", (note,))
-            conn.commit()
-            conn.close()
-            return jsonify({'status': 'activated'})
-        elif action == 'deactivate':
-            cur.execute("INSERT INTO CrisisStatus (active, activated_at, note) VALUES (0, datetime('now'), ?)", (note,))
-            conn.commit()
-            conn.close()
-            return jsonify({'status': 'deactivated'})
-        else:
-            conn.close()
-            return jsonify({'error': 'unknown action'}), 400
-    # GET: return last crisis status
-    row = cur.execute('SELECT * FROM CrisisStatus ORDER BY id DESC LIMIT 1').fetchone()
-    conn.close()
-    if not row:
-        return jsonify({'active': False})
-    return jsonify({'active': bool(row['active']), 'activated_at': row['activated_at'], 'note': row['note']})
-
-
 @app.route('/api/search')
 def api_search():
   q = (request.args.get('q') or '').strip()
@@ -595,64 +542,3 @@ def api_search():
       'url': r['url'],
     })
   return {'results': out, 'total': total}
-
-
-@app.route('/api/merkle/push', methods=['POST'])
-def api_merkle_push():
-    data = request.get_json(force=True)
-    if not data or not isinstance(data, dict):
-        return {'error': 'no data'}, 400
-    delta = data.get('delta')
-    signature = data.get('signature')
-    if not delta or not signature:
-        return {'error': 'delta and signature required'}, 400
-    # verify and check sequence ordering
-    from .merkle_sync import verify_delta, store_delta, apply_delta
-    try:
-        ok = verify_delta(delta, signature)
-    except Exception as e:
-        return {'error': 'verify-failed', 'detail': str(e)}, 400
-    if not ok:
-        return {'error': 'invalid signature'}, 400
-    # simple ordering checks: validate lamport and sequence if present
-    seq = delta.get('sequence') or 0
-    lam = delta.get('lamport') or 0
-    site_id = delta.get('site_id')
-    if seq or lam:
-        conn = db.get_conn()
-        cur = conn.cursor()
-        row = cur.execute('SELECT MAX(sequence) as m, MAX(lamport) as lm FROM MerkleDeltas WHERE site_id=?', (site_id,)).fetchone()
-        conn.close()
-        current = row['m'] or 0
-        current_lam = row['lm'] or 0
-        # reject obvious replays
-        if seq and seq <= current:
-            return {'error': 'obsolete sequence', 'current': current}, 409
-        if lam and lam <= current_lam:
-            return {'error': 'obsolete lamport', 'current_lam': current_lam}, 409
-    # store delta
-    try:
-        vid = store_delta(delta, signature)
-    except Exception as e:
-        return {'error': 'store-failed', 'detail': str(e)}, 500
-    # apply delta (best-effort)
-    applied = False
-    try:
-        applied = apply_delta(delta)
-    except Exception:
-        applied = False
-    return {'stored_id': vid, 'applied': bool(applied)}
-
-
-@app.route('/api/merkle/pull')
-def api_merkle_pull():
-    site = request.args.get('site')
-    if not site:
-        return {'error': 'site required'}, 400
-    conn = db.get_conn()
-    cur = conn.cursor()
-    row = cur.execute('SELECT * FROM MerkleForest WHERE site_id=? ORDER BY last_updated DESC LIMIT 1', (site,)).fetchone()
-    conn.close()
-    if not row:
-        return {'site_id': site, 'root': '', 'tree_blob': {}}
-    return {'site_id': row['site_id'], 'root': row['tree_root'], 'tree_blob': json.loads(row['tree_blob'])}

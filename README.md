@@ -120,9 +120,9 @@ A public site cannot send the crawler into your own network. With `--browser`, a
 | `/api/search?q=` | Same search as JSON |
 | `/health` | `{"status": "ok"}` when the database answers |
 | `/metrics` | Prometheus metrics (a search request counter) |
-| `/admin/*` | Counts and crisis mode, behind the `X-Admin-Token` header. Off unless `WPS_ADMIN_TOKEN` is set |
+| `/admin/*` | Counts, behind the `X-Admin-Token` header. Off unless `WPS_ADMIN_TOKEN` is set |
 
-[docs/API.md](docs/API.md) has every route, including the experimental Merkle sync endpoints (`/api/merkle/push`, `/api/merkle/pull`).
+[docs/API.md](docs/API.md) has every route in detail.
 
 ## Running it on a schedule
 
@@ -174,7 +174,7 @@ src/
   envelope.py              signed version records and the verify check
   crypto_asym.py           Ed25519 signing, KMS or local keys
   anchor.py, anchor_ots.py OpenTimestamps or local anchor files
-  merkle*.py, gossip*.py, p2p.py  experimental multi-node sync
+  merkle.py                chain hashes of versions stored before signed records
 systemd/                   service and timer
 tests/
 ```

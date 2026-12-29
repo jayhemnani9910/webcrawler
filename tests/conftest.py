@@ -12,7 +12,6 @@ import pytest
 _RUNTIME = tempfile.mkdtemp(prefix='wps-tests-')
 atexit.register(shutil.rmtree, _RUNTIME, ignore_errors=True)
 os.environ['WPS_KEY_DIR'] = os.path.join(_RUNTIME, 'keys')
-os.environ['WPS_KEY_PATH'] = os.path.join(_RUNTIME, 'keys', 'hmac.key')
 os.environ['WPS_ANCHOR_DIR'] = os.path.join(_RUNTIME, 'anchors')
 os.environ['WPS_LOG_DIR'] = os.path.join(_RUNTIME, 'logs')
 

@@ -53,6 +53,10 @@ There are no tagged releases yet.
 - Crawls without ArchiveBox installed no longer wait on it (about 50 s to 7 s on the test site).
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped.
 
+### Removed
+- The experimental multi-node sync (Merkle deltas, gossip, P2P, DID, the libp2p relay, IPFS): a node only ever accepted its own key, so two nodes could not talk. `/api/merkle/*` went with it.
+- `/admin/crisis_mode` and `/admin/global_preservation_health`: nothing wrote or read what they showed. Old tables stay in existing databases, unused.
+
 ### Fixed
 - A change or gone page found just before a crash or restart still reaches the webhook, and a few events it always refuses no longer hold up the rest.
 - When the signing key cannot be read, a new version waits for the next crawl instead of being stored unsigned.
