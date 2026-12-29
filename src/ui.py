@@ -2,6 +2,7 @@ from flask import Flask, render_template_string, abort, request, redirect, url_f
 from markupsafe import Markup, escape
 from urllib.parse import quote
 from . import db, utils
+import hashlib
 import os
 import re
 try:
@@ -108,6 +109,7 @@ SITE_TMPL = _page('Site', '''
 EDIT_TMPL = _page('Edit site', '''
 <h1>Edit site {{site_name(site)}}</h1>
 <form method="post">
+  <input type="hidden" name="was" value="{{was}}">
   <label>Active: <input type="checkbox" name="active" {% if site.active %}checked{% endif %}></label><br>
   <label>User Agent: <input type="text" name="user_agent" value="{{site.user_agent or ''}}"></label><br>
   <label>Crawl Delay (seconds): <input type="number" name="crawl_delay" value="{{site.crawl_delay or 1}}"></label><br>
@@ -204,6 +206,16 @@ def site_view(site_id):
     return render_template_string(SITE_TMPL, site=site, pages=pages)
 
 
+def _settings(site):
+  """What the edit form saves, as the database has it."""
+  return tuple(site[c] for c in ('active', 'user_agent', 'crawl_delay', 'whole_page', 'use_browser', 'css_selector', 'ignore_patterns'))
+
+
+def _settings_mark(site):
+  """Tells whether a form was made from the site and settings of now."""
+  return hashlib.sha256(repr((site['root_url'], _settings(site))).encode()).hexdigest()[:16]
+
+
 @app.route('/site/<int:site_id>/edit', methods=['GET', 'POST'])
 def site_edit(site_id):
   conn = db.get_conn()
@@ -248,8 +260,14 @@ def site_edit(site_id):
     whole_page = 1 if request.form.get('whole_page', str(site['whole_page'])) == '1' else 0
     use_browser = 1 if request.form.get('use_browser', str(site['use_browser'])) == '1' else 0
     ignore_patterns = (ignore_patterns or '').strip() or None
+    new = (active, user_agent, crawl_delay, whole_page, use_browser, css_selector, ignore_patterns)
+    # Saved from another tab since, or a new site that got the number of a removed one.
+    # The same form sent twice is fine.
+    if request.form.get('was', _settings_mark(site)) != _settings_mark(site) and new != _settings(site):
+      conn.close()
+      return 'Not saved: this site was changed after you opened the form. <a href="/site/%d/edit">Open it again</a>.' % site_id, 409
     cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, use_browser=?, css_selector=?, ignore_patterns=? WHERE id=?',
-                (active, user_agent, crawl_delay, whole_page, use_browser, css_selector, ignore_patterns, site_id))
+                (*new, site_id))
     if (whole_page, use_browser, css_selector) != (site['whole_page'], site['use_browser'], site['css_selector']):
       db.read_pages_anew(cur, site)
     elif ignore_patterns != site['ignore_patterns']:
@@ -259,7 +277,7 @@ def site_edit(site_id):
     conn.close()
     return redirect(url_for('site_view', site_id=site_id))
   conn.close()
-  return render_template_string(EDIT_TMPL, site=site)
+  return render_template_string(EDIT_TMPL, site=site, was=_settings_mark(site))
 
 
 def _snippet_html(snippet):

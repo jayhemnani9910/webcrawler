@@ -893,6 +893,39 @@ def test_many_new_pages_do_not_keep_a_known_one_from_its_turn(web, monkeypatch):
     assert _all('SELECT added_text FROM Changes') == [('Price 6',)]
 
 
+def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
+    filler = '<br>'.join('particle %d' % i for i in range(2000))
+    web['https://long.example/a'] = (200, 'İİİİ' + filler + '<br>Our Café has art and sourdough<br>' + filler)
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://long.example/a', only_page=True)
+    sw.run_cycle()
+    for query, marked in (('art', 'art'), ('cafe', 'Café'), ('zebra OR sourdough', 'sourdough')):
+        snippet = db.search_page_versions(query)[0]['snippet']
+        assert '<b>%s</b>' % marked in snippet and len(snippet) < 200
+
+
+def _open_form(client, site_id):
+    page = client.get('/site/%d/edit' % site_id).get_data(as_text=True)
+    return {'active': 'on', 'crawl_delay': '1', 'was': re.search('name="was" value="([^"]+)"', page).group(1)}
+
+
+def test_an_old_edit_form_does_not_undo_newer_settings(web):
+    sw = crawler.SiteWatcher()
+    site = sw.add_site('https://first.example/a', only_page=True)
+    client = app.test_client()
+    form, stale = _open_form(client, site), _open_form(client, site)
+    for _ in range(2):  # a double click
+        assert client.post('/site/%d/edit' % site, data={**form, 'css_selector': '#price'}).status_code == 302
+    answer = client.post('/site/%d/edit' % site, data={**stale, 'css_selector': '', 'crawl_delay': '7'})
+    assert answer.status_code == 409 and 'Not saved' in answer.get_data(as_text=True)
+    assert _all('SELECT css_selector, crawl_delay FROM Sites') == [('#price', 1)]
+    # The number of a removed site can go to a new one.
+    form = _open_form(client, site)
+    db.remove_site(site)
+    assert sw.add_site('https://second.example/b', only_page=True, css_selector='#price') == site
+    assert client.post('/site/%d/edit' % site, data={**form, 'css_selector': '#old'}).status_code == 409
+
+
 def test_a_page_inside_this_network_is_not_read(web, monkeypatch):
     root, inside = 'https://pub.example', 'https://in.pub.example/router'
     web[root] = (200, _html('Home') + '<a href="%s">x</a>' % inside)
