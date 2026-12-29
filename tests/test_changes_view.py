@@ -58,5 +58,7 @@ def test_feed_is_valid_atom_even_with_control_characters(client):
     assert entry.find(ATOM + 'link').get('href').endswith('/version/%d' % v2)
     assert feed.find(ATOM + 'updated').text.endswith('Z')
     assert len(ET.fromstring(client.get('/feed.atom').data).findall(ATOM + 'entry')) == 2
+    ids = [[e.text for e in ET.fromstring(client.get('/feed.atom', headers={'Host': h}).data).iter(ATOM + 'id')] for h in ('localhost', '10.0.0.5:80')]
+    assert ids[0] == ids[1] and len(set(ids[0])) == 3
     assert client.get('/feed.atom?site=99').status_code == 404
     assert client.get('/feed.atom?site=x').status_code == 404

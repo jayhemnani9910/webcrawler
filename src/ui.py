@@ -472,7 +472,9 @@ def feed():
     root = ET.Element('{%s}feed' % atom)
     rows = db.recent_changes(site_id, 50)
     add(root, 'title', 'Changes on ' + db.site_name(site) if site else 'Website Watcher changes')
-    add(root, 'id', request.url)
+    # Ids without the address this was read at: from another one, all would be new.
+    ids = 'tag:localhost,2026:website-watcher/'
+    add(root, 'id', ids + ('site/%d' % site_id if site else 'changes'))
     add(root, 'link', rel='self', href=request.url)
     add(root, 'updated', (rows[0]['detected_at'] if rows else '1970-01-01T00:00:00') + 'Z')
     add(ET.SubElement(root, '{%s}author' % atom), 'name', 'Website Watcher')
@@ -481,7 +483,7 @@ def feed():
         link = url_for('version_view', version_id=r['page_version_new_id'], _external=True)
         add(entry, 'title', r['url'] or 'page %s' % r['page_id'])
         # With the time: version ids are used again once a site is removed.
-        add(entry, 'id', link + '#' + r['detected_at'])
+        add(entry, 'id', '%sversion/%d/%s' % (ids, r['page_version_new_id'], r['detected_at']))
         add(entry, 'link', href=link)
         add(entry, 'updated', r['detected_at'] + 'Z')
         lines = ['- ' + x for x in (r['removed_text'] or '').splitlines()] + ['+ ' + x for x in (r['added_text'] or '').splitlines()]
