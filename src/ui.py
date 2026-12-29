@@ -265,7 +265,7 @@ def site_edit(site_id):
     # The same form sent twice is fine.
     if request.form.get('was', _settings_mark(site)) != _settings_mark(site) and new != _settings(site):
       conn.close()
-      return 'Not saved: this site was changed after you opened the form. <a href="/site/%d/edit">Open it again</a>.' % site_id, 409
+      return 'Not saved: this form is older than the settings the site has now. <a href="/site/%d/edit">Open it again</a>.' % site_id, 409
     cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, use_browser=?, css_selector=?, ignore_patterns=? WHERE id=?',
                 (*new, site_id))
     if (whole_page, use_browser, css_selector) != (site['whole_page'], site['use_browser'], site['css_selector']):

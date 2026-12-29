@@ -670,11 +670,12 @@ def _excerpt(text, word):
 
 
 def _first_hit(text):
-    """The place around the first hit in a text from FTS5's highlight(), marked as snippet() does."""
-    at = text.find('\x02')
-    start, end = max(0, at - 30), text.find('\x03', at) + 60
-    part = re.sub('\x02(.*?)\x03', r'<b>\1</b>', text[start:end], flags=re.DOTALL)
-    return ('...' if start else '') + re.sub('[\x02\x03]', '', part) + ('...' if len(text) > end else '')
+    """The place around the first hit in a text from FTS5's highlight(), marked as snippet() does.
+    Unicode keeps U+FDD0 and U+FDD1 free for such marks: no page has them."""
+    at = text.find('\ufdd0')
+    start, end = max(0, at - 30), text.find('\ufdd1', at) + 60
+    part = re.sub('\ufdd0(.*?)\ufdd1', r'<b>\1</b>', text[start:end], flags=re.DOTALL)
+    return ('...' if start else '') + re.sub('[\ufdd0\ufdd1]', '', part) + ('...' if len(text) > end else '')
 
 
 def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_select, like_tail, tail_params=()):
@@ -721,7 +722,7 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
         "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
         # snippet() takes a time that grows with the square of the hits in a text: over a
         # minute for ten versions of a long price list, with the web UI waiting.
-        " CASE WHEN length(pv.content_text) > 10000 THEN first_hit(highlight(PageVersionsFTS, 0, char(2), char(3)))"
+        " CASE WHEN length(pv.content_text) > 10000 THEN first_hit(highlight(PageVersionsFTS, 0, char(0xFDD0), char(0xFDD1)))"
         " ELSE snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) END as snippet",
         " ORDER BY bm25(PageVersionsFTS), pv.id LIMIT ? OFFSET ?",
         "SELECT pv.id as page_version_id, pv.content_hash, excerpt(pv.content_text) as snippet,"

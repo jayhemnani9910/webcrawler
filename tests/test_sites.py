@@ -895,7 +895,7 @@ def test_many_new_pages_do_not_keep_a_known_one_from_its_turn(web, monkeypatch):
 
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
-    web['https://long.example/a'] = (200, 'İİİİ' + filler + '<br>Our Café has art and sourdough<br>' + filler)
+    web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)
     sw = crawler.SiteWatcher()
     sw.add_site('https://long.example/a', only_page=True)
     sw.run_cycle()
