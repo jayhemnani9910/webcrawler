@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup
 
-from .http_client import FINAL_URL, MAX_BODY_BYTES, decode, is_private, is_public
+from .http_client import FINAL_URL, MAX_BODY_BYTES, decode, is_private
 from .utils import ascii_host
 
 logger = logging.getLogger(__name__)
@@ -111,13 +111,12 @@ class Browser:
 
     def _off_limits(self, url):
         """As in http_client: a public site must not read our own network."""
-        host = urlparse(url).hostname
-        return bool(self._public_page and host and host != self._own_host and self._is_private(url))
+        return bool(self._public_page and urlparse(url).hostname and self._is_private(url))
 
     def _strayed(self, url, page):
         """True when a public page led into this network. The route in get() does not
         see the later hops of a redirect."""
-        if not self._off_limits(page.url):
+        if self._is_private(url) or not self._is_private(page.url):
             return False
         logger.warning('%s redirected to the private address %s, not read', url, page.url)
         return True
@@ -139,9 +138,7 @@ class Browser:
 
     def _get(self, url):
         from playwright.sync_api import Error
-        # A name with a public and a private address may be read, but reaches no other.
-        self._own_host = urlparse(url).hostname if self._is_private(url) else None
-        self._public_page = not self._own_host or is_public(url)
+        self._public_page = not self._is_private(url)
         # With the login in the page's address, Chrome refuses the page's own fetch('/api').
         typed, parts = url, urlparse(url)
         login, _, host = parts.netloc.rpartition('@')

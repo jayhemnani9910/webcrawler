@@ -20,7 +20,7 @@ except ImportError:  # Windows
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, TooSlow, get as http_get, get_file, is_private, is_public, within
+from .http_client import FINAL_URL, TooSlow, get as http_get, get_file, is_private, within
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -151,7 +151,7 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
 def leads_inside(root, url):
     """True when a public site names one of its subdomains that is an address in this
     network: a hostile one can point there to have what answers stored as a page."""
-    return urlparse(url).hostname != urlparse(root).hostname and is_private(url) and (not is_private(root) or is_public(root))
+    return urlparse(url).hostname != urlparse(root).hostname and is_private(url) and not is_private(root)
 
 
 def with_login(root, url):

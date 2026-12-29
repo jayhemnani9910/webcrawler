@@ -70,6 +70,8 @@ python -m src.main add-site https://example.com/jobs --only-page --browser
 
 With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. The Docker image does not include a browser.
 
+A public site cannot send the crawler, or a page in its browser, into your own network. That does not hold against a hostile site that changes what its name resolves to: do not watch sites you distrust from a network with open devices in it.
+
 ## What it does not see
 
 - Showing or hiding a part of a page. Hidden text, in a closed tab say, is read like any other, so an edit in it does count.

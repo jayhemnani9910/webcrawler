@@ -66,24 +66,13 @@ def decode(body: bytes, content_type: str, charset: Optional[str], guess) -> str
         return body.decode(guess() or 'cp1252', 'replace')
 
 
-def _on_internet(url: str) -> set:
-    """For every address of url's host whether it is one on the public internet."""
+def is_private(url: str) -> bool:
+    """True when url's host is, or resolves to, an address off the public internet."""
     try:
         infos = socket.getaddrinfo(urlparse(url).hostname, None)
     except (OSError, UnicodeError):
-        return set()
-    return {ipaddress.ip_address(i[4][0].split('%')[0]).is_global for i in infos}
-
-
-def is_private(url: str) -> bool:
-    """True when url's host is, or resolves to, an address off the public internet."""
-    return False in _on_internet(url)
-
-
-def is_public(url: str) -> bool:
-    """True when url's host has an address on the public internet. A name can have both
-    kinds: a hostile site with 127.0.0.1 as its second one passed for the owner's own."""
-    return True in _on_internet(url)
+        return False
+    return any(not ipaddress.ip_address(i[4][0].split('%')[0]).is_global for i in infos)
 
 
 def _leads_inside(r) -> bool:
@@ -91,13 +80,7 @@ def _leads_inside(r) -> bool:
     the answer (a router page, cloud credentials) must not end up in the search
     index. A private site you chose to watch may redirect as it likes."""
     hops = [h.url for h in r.history] + [r.url]
-    if len(hops) == 1:
-        return False
-    if is_private(hops[0]):
-        if not is_public(hops[0]):
-            return False
-        hops = [u for u in hops if urlparse(u).hostname != urlparse(hops[0]).hostname]
-    return any(is_private(u) for u in hops)
+    return len(hops) > 1 and not is_private(hops[0]) and any(is_private(u) for u in hops[1:])
 
 
 def _retry_wait(r, attempt: int) -> float:

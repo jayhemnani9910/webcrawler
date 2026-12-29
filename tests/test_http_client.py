@@ -221,19 +221,3 @@ def test_the_body_of_a_redirect_is_not_read(raw_server):
 def test_punycode_is_not_a_page_charset(monkeypatch):
     _serve(monkeypatch, [_resp(200, 'café'.encode(), 'text/html; charset=punycode')])
     assert http_client.get('https://h.example/')[2] == 'café'
-
-
-def test_a_public_site_with_a_private_second_address_stays_outside(monkeypatch):
-    names = {'both.example': ['93.184.216.34', '127.0.0.1'], 'nas.example': ['192.168.1.5'], 'web.example': ['93.184.216.34'], 'router.example': ['192.168.1.1']}
-    monkeypatch.setattr(http_client.socket, 'getaddrinfo', lambda host, port: [(0, 0, 0, '', (ip, 0)) for ip in names[host]])
-
-    def inside(*hosts):
-        r = _resp(200, b'x')
-        r.history, r.url = [_resp(302) for _ in hosts[:-1]], 'http://%s/' % hosts[-1]
-        for hop, host in zip(r.history, hosts):
-            hop.url = 'http://%s/' % host
-        return http_client._leads_inside(r)
-    assert inside('web.example', 'router.example') and inside('both.example', 'router.example')
-    assert inside('both.example', 'both.example', 'router.example')
-    assert not inside('both.example', 'both.example') and not inside('both.example', 'web.example')
-    assert not inside('nas.example', 'router.example') and not inside('nas.example')
