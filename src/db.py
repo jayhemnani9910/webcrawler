@@ -669,6 +669,14 @@ def _excerpt(text, word):
     return ('...' if start else '') + text[start:at] + '<b>' + text[at:end] + '</b>' + text[end:end + 60] + ('...' if len(text) > end + 60 else '')
 
 
+def _first_hit(text):
+    """The place around the first hit in a text from FTS5's highlight(), marked as snippet() does."""
+    at = text.find('\x02')
+    start, end = max(0, at - 30), text.find('\x03', at) + 60
+    part = re.sub('\x02(.*?)\x03', r'<b>\1</b>', text[start:end], flags=re.DOTALL)
+    return ('...' if start else '') + re.sub('[\x02\x03]', '', part) + ('...' if len(text) > end else '')
+
+
 def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_select, like_tail, tail_params=()):
     """Run one search query shape. site_id and date_prefix (e.g. '2026-09') filter
     in SQL, before any limit. Falls back from FTS5 syntax to quoted words, and to
@@ -707,14 +715,13 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
     matches in <b>."""
     conn = get_conn()
     conn.create_function('excerpt', 1, lambda text: _excerpt(text, _like_query(query_text)[2]))
-    # snippet() takes a time that grows with the square of the hits in a text: over a
-    # minute for ten versions of a long price list, with the web UI waiting.
-    word = next((w for w in re.findall(r'\w+', query_text) if w not in ('AND', 'OR', 'NOT', 'NEAR')), query_text)
-    conn.create_function('long_excerpt', 1, lambda text: _excerpt(text, word))
+    conn.create_function('first_hit', 1, _first_hit)
     rows = _search(
         conn.cursor(), query_text, site_id, date_prefix,
         "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
-        " CASE WHEN length(pv.content_text) > 50000 THEN long_excerpt(pv.content_text)"
+        # snippet() takes a time that grows with the square of the hits in a text: over a
+        # minute for ten versions of a long price list, with the web UI waiting.
+        " CASE WHEN length(pv.content_text) > 10000 THEN first_hit(highlight(PageVersionsFTS, 0, char(2), char(3)))"
         " ELSE snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) END as snippet",
         " ORDER BY bm25(PageVersionsFTS), pv.id LIMIT ? OFFSET ?",
         "SELECT pv.id as page_version_id, pv.content_hash, excerpt(pv.content_text) as snippet,"
