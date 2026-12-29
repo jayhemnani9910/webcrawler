@@ -487,7 +487,8 @@ def feed():
         add(entry, 'link', href=link)
         add(entry, 'updated', r['detected_at'] + 'Z')
         lines = ['- ' + x for x in (r['removed_text'] or '').splitlines()] + ['+ ' + x for x in (r['added_text'] or '').splitlines()]
-        add(entry, 'content', '\n'.join(lines) or 'New images', type='text')
+        lines += ['+ image ' + url for url in json.loads(r['new_image_urls'] or '[]')]
+        add(entry, 'content', '\n'.join(lines), type='text')
     return ET.tostring(root, encoding='utf-8', xml_declaration=True), 200, {'Content-Type': 'application/atom+xml; charset=utf-8'}
 
 

@@ -48,13 +48,13 @@ def test_changes_are_paged(client):
 
 
 def test_feed_is_valid_atom_even_with_control_characters(client):
-    site_id, _, v2 = _change('https://c1.example', 'a & b', 'c \x08< d')
+    site_id, _, v2 = _change('https://c1.example', 'a & b', 'c \x08< d', ['https://c1.example/new.png'])
     _change('https://c2.example', 'x', 'y')
     r = client.get('/feed.atom?site=%d' % site_id)
     assert r.content_type.startswith('application/atom+xml')
     feed = ET.fromstring(r.data)
     entry, = feed.findall(ATOM + 'entry')
-    assert entry.find(ATOM + 'content').text == '- a & b\n+ c < d'
+    assert entry.find(ATOM + 'content').text == '- a & b\n+ c < d\n+ image https://c1.example/new.png'
     assert entry.find(ATOM + 'link').get('href').endswith('/version/%d' % v2)
     assert feed.find(ATOM + 'updated').text.endswith('Z')
     assert len(ET.fromstring(client.get('/feed.atom').data).findall(ATOM + 'entry')) == 2
