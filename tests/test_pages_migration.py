@@ -123,3 +123,16 @@ def test_a_second_entry_for_one_site_is_turned_off(old_db):
     conn.close()
     db.init_db()
     assert _rows('SELECT COUNT(*) FROM Sites WHERE active=1') == [(10,)]
+
+
+def test_of_two_entries_the_one_with_history_stays_on(old_db):
+    conn = sqlite3.connect(old_db)
+    conn.execute("INSERT INTO Sites (id, root_url, normalized_root) VALUES (3, 'https://plain.example', 'https://plain.example'),"
+                 " (4, 'http://plain.example', 'http://plain.example')")
+    conn.execute("INSERT INTO Pages (id, site_id, url, normalized_url) VALUES (30, 3, 'https://plain.example', 'https://plain.example/'),"
+                 " (31, 4, 'http://plain.example', 'http://plain.example/')")
+    conn.execute("INSERT INTO PageVersions (id, site_id, page_id, content_text) VALUES (40, 4, 31, 'text')")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    assert _rows('SELECT id, active FROM Sites WHERE id>2') == [(3, 0), (4, 1)]

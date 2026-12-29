@@ -286,10 +286,11 @@ def _complete_roots(conn):
 def _merge_double_sites(conn):
     """Adding https://a.com and https://a.com/menu made two sites of one. Each page
     belonged to only one of them; from here on both would watch, and report, all of
-    them. The first gets the pages of the other, which is turned off."""
+    them. The one with the most history gets the pages of the other, which is turned off."""
     first = {}
-    for site_id, root in conn.execute('SELECT s.id, s.normalized_root FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id'
-                                      ' WHERE s.active=1 GROUP BY s.id ORDER BY COUNT(p.id)=0, s.id').fetchall():
+    for site_id, root in conn.execute('SELECT s.id, s.normalized_root FROM Sites s WHERE s.active=1 ORDER BY'
+                                      ' (SELECT COUNT(*) FROM PageVersions v WHERE v.site_id=s.id) DESC,'
+                                      ' (SELECT COUNT(*) FROM Pages p WHERE p.site_id=s.id) DESC, s.id').fetchall():
         host = (root or '').rpartition('://')[2].removeprefix('www.')
         if host and first.setdefault(host, site_id) != site_id:
             conn.execute('UPDATE Pages SET site_id=? WHERE site_id=?', (first[host], site_id))
@@ -437,6 +438,9 @@ def remove_site(site_id):
         n_versions = cur.execute("DELETE FROM PageVersions WHERE site_id=?", (site_id,)).rowcount
         n_pages = cur.execute("DELETE FROM Pages WHERE site_id=?", (site_id,)).rowcount
         cur.execute("DELETE FROM Sites WHERE id=?", (site_id,))
+        for row in cur.execute('SELECT id, body FROM WebhookQueue').fetchall():
+            if json.loads(row['body']).get('site_id') == site_id:
+                cur.execute('DELETE FROM WebhookQueue WHERE id=?', (row['id'],))
         conn.commit()
         return n_pages, n_versions
     except Exception:
@@ -537,6 +541,9 @@ def insert_version_with_change(site_id, page_id, archived_at, content_text, cont
             return None
         vid = _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, envelope=envelope)
         cur.execute('UPDATE PageVersions SET read_as=?, read_from=? WHERE id=?', (read_as, read_from, vid))
+        # The saved ETag belongs to the text before this one. After a crash here it
+        # would call a page that went back to that text unchanged.
+        cur.execute('UPDATE Pages SET etag=NULL, last_modified=NULL WHERE id=?', (page_id,))
         if change:
             old_vid, added, removed, new_images = change
             _insert_change(cur, old_vid, vid, added, removed, new_images)
@@ -679,6 +686,15 @@ def recent_changes(site_id=None, limit=20, offset=0):
         " LEFT JOIN Pages p ON p.id=pv.page_id" + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
     conn.close()
     return rows
+
+
+def changed_urls(after_id):
+    """The page of every change after this change id, newest first."""
+    conn = get_conn()
+    rows = conn.execute("SELECT p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
+                        " LEFT JOIN Pages p ON p.id=pv.page_id WHERE c.id>? ORDER BY c.id DESC", (after_id,)).fetchall()
+    conn.close()
+    return [r[0] for r in rows]
 
 
 def last_change_id():

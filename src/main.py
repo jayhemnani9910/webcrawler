@@ -217,11 +217,11 @@ def main():
                     print(f"{db.site_name(s)}: {s['status']}")
                     print_unread_pages(conn, s['id'])
                 conn.close()
-                rows = [r for r in db.recent_changes(limit=1000) if r['id'] > before]
-                if rows:
-                    print(f"{len(rows)} change{'' if len(rows) == 1 else 's'}, `changes` shows them:")
-                    for r in rows:
-                        print(printable(f"  {r['url']}"))
+                urls = db.changed_urls(before)
+                if urls:
+                    print(f"{len(urls)} change{'' if len(urls) == 1 else 's'}, `changes` shows them:")
+                    for url in urls:
+                        print(printable(f'  {url}'))
         if args.once:
             job()
             return

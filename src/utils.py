@@ -78,6 +78,10 @@ SPACED_TAGS = {'td', 'th', 'button', 'label', 'select', 'textarea'}
 UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
 
 
+def _is_hidden(tag):
+    return tag.has_attr('hidden') or re.search(r'(^|;)\s*display\s*:\s*none', tag.get('style') or '', re.I) is not None
+
+
 def check_user_agent(user_agent: str):
     """A user agent trimmed, None when blank. Raises ValueError when it cannot go
     out as an HTTP header: requests then raised on every fetch for the site."""
@@ -105,10 +109,16 @@ def extract_page_text(html: str, selector: str = None) -> str:
 
     extract_readable_text keeps only the main article and can drop a price table
     or an opening-hours box whole, so a change there was never noticed."""
+    # What the page hides counts only when there is nothing else: some hide all of
+    # it until their scripts have run.
+    soup = BeautifulSoup(html, 'lxml')
+    return _text_of(soup, selector, False) or _text_of(soup, selector, True)
+
+
+def _text_of(soup, selector, hidden_too):
     out = []
     # A stack, not recursion: broken pages nest deeper than Python allows. Strings
     # on it are separators to write once the tag before them is done.
-    soup = BeautifulSoup(html, 'lxml')
     stack = [(soup, False)]
     if selector:
         matches = soup.select(selector)
@@ -127,7 +137,7 @@ def extract_page_text(html: str, selector: str = None) -> str:
             out.append(node if in_pre else re.sub(r'\s+', ' ', node))
         elif type(node) is str:
             out.append(node)
-        elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS:
+        elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS and (hidden_too or not _is_hidden(node)):
             if node.name in BLOCK_TAGS:
                 out.append('\n')
                 stack.append(('\n', False))

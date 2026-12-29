@@ -9,6 +9,7 @@ import os
 import re
 import signal
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -19,13 +20,13 @@ from .http_client import FINAL_URL, MAX_BODY_BYTES, is_private
 logger = logging.getLogger(__name__)
 
 PAGE_TIMEOUT_MS = 30_000
-# How long pictures and the like may take once the text is there.
-LOAD_TIMEOUT_MS = 10_000
 # After that, how long its scripts may keep fetching. A slow answer cut off here
 # leaves "Loading..." as the text of the page, which looks like a change.
 SETTLE_TIMEOUT_MS = 15_000
-# And how long they get for text that comes from a timer.
-PAUSE_MS = 1_500
+# A page is done when it has asked for nothing this long. Timers get that long too.
+QUIET_MS = 1_500
+# Not worth waiting for: they bring no text, or never end.
+NO_TEXT = ('image', 'media', 'font', 'eventsource', 'websocket', 'ping')
 # How long handing over its html may take: a script stuck in a loop never does.
 READ_TIMEOUT_MS = 10_000
 # The longest get() may take in all. Some calls wait for ever when Chrome dies under them.
@@ -144,6 +145,12 @@ class Browser:
         from playwright.sync_api import Error
         self._public_page = not self._is_private(url)
         page = self._context.new_page()
+        waiting = set()  # requests without an answer yet
+        page.on('request', lambda r: r.resource_type in NO_TEXT or waiting.add(r))
+        page.on('requestfinished', waiting.discard)
+        page.on('requestfailed', waiting.discard)
+        downloads = set()
+        page.on('download', lambda d: downloads.add(d.url))
         answers = []  # to the page itself: redirects, and where its scripts went
         page.on('response', lambda r: answers.append(r)
                 if r.request.is_navigation_request() and r.frame == page.main_frame else None)
@@ -153,13 +160,13 @@ class Browser:
                 return 0, {}, ''
             if self._strayed(url, page):
                 return 0, {}, ''
-            self._settle(page)
-            r = self._shown(page, answers, r)
+            self._settle(page, waiting)
+            r = self._shown(answers, downloads, r)
             if r.status in (403, 429, 503):
                 # Often a "checking your browser" page that loads the real one next.
-                page.wait_for_timeout(SETTLE_TIMEOUT_MS / 3)
-                self._settle(page)
-                r = self._shown(page, answers, r)
+                page.wait_for_timeout(2 * QUIET_MS)
+                self._settle(page, waiting)
+                r = self._shown(answers, downloads, r)
             if page.url.startswith('chrome-error:') and answers and answers[-1].status >= 400:
                 return answers[-1].status, {}, ''  # an error answer without a body
             if page.url.startswith('chrome-error:'):
@@ -178,7 +185,9 @@ class Browser:
             if len(html) > MAX_BODY_BYTES:
                 logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)
                 return r.status, headers, ''
-            return r.status, {**headers, FINAL_URL: r.url}, html
+            # Back at the address asked for, whatever route its scripts took?
+            final = url if page.url.partition('#')[0] == url.partition('#')[0] else r.url
+            return r.status, {**headers, FINAL_URL: final}, html
         except Error as e:
             if not self._browser.is_connected():
                 raise
@@ -194,27 +203,27 @@ class Browser:
                 opened.close()
 
     @staticmethod
-    def _settle(page):
-        """Wait until the page has what it is going to show, within limits: a picture
-        may never come, and some pages poll for ever."""
-        from playwright.sync_api import TimeoutError
-        for state, limit in (('load', LOAD_TIMEOUT_MS), ('networkidle', SETTLE_TIMEOUT_MS)):
-            try:
-                page.wait_for_load_state(state, timeout=limit)
-            except TimeoutError:
-                pass
-        page.wait_for_timeout(PAUSE_MS)
-        try:
-            page.wait_for_load_state('networkidle', timeout=PAUSE_MS)
-        except TimeoutError:
-            pass
+    def _settle(page, waiting):
+        """Wait until the page has asked for nothing for a while, within a limit:
+        some pages poll for ever."""
+        end = time.monotonic() + SETTLE_TIMEOUT_MS / 1000
+        asked = []
+        note = asked.append
+        page.on('request', note)
+        quiet_since = time.monotonic()
+        while time.monotonic() < end and time.monotonic() - quiet_since < QUIET_MS / 1000:
+            page.wait_for_timeout(100)
+            if waiting or any(r.resource_type not in NO_TEXT for r in asked):
+                asked.clear()
+                quiet_since = time.monotonic()
+        page.remove_listener('request', note)
 
     @staticmethod
-    def _shown(page, answers, first):
-        """The answer that the page on screen came from. A script may have gone on to
-        another page, or only have rewritten the address, or started a download."""
-        now = page.url.partition('#')[0]
-        return next((r for r in reversed(answers) if r.url.partition('#')[0] == now), first)
+    def _shown(answers, downloads, first):
+        """The answer that the page on screen came from: the last one. The address is
+        no help, as scripts rewrite it."""
+        return next((r for r in reversed(answers) if not 300 <= r.status < 400 and r.status not in (204, 205)
+                     and r.url not in downloads), first)
 
     @staticmethod
     def _html(page):

@@ -293,8 +293,9 @@ def test_a_webhook_that_was_down_gets_every_event_later(web, monkeypatch):
 
     class Answer:
         status_code = 200
+        close = staticmethod(lambda: None)
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, stream):
         if not up[0]:
             raise OSError('connection refused')
         posts.append((json['event'], json['page_url']))
@@ -445,13 +446,15 @@ def test_a_page_is_reported_gone_once_through_an_outage(web, monkeypatch):
 
 def test_a_refused_webhook_body_does_not_hold_up_the_others(web, monkeypatch):
     class Answer:
+        close = staticmethod(lambda: None)
+
         def __init__(self, code):
             self.status_code = code
     monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
     monkeypatch.setattr(crawler, '_webhook_down', False)
     codes, sent = {'/bad': 400, '/later': 500}, []
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, stream):
         sent.append(json['page_url'])
         return Answer(codes.get(json['page_url'], 200))
     monkeypatch.setattr(crawler.requests, 'post', post)
@@ -492,6 +495,7 @@ def test_http_and_https_links_are_one_page(web):
 def test_a_webhook_that_redirects_keeps_the_change(web, monkeypatch):
     class Answer:
         status_code, url = 200, 'https://hook.example/x/'
+        close = staticmethod(lambda: None)
 
         class First:
             status_code = 301
@@ -519,7 +523,7 @@ def test_a_webhook_that_redirects_keeps_the_change(web, monkeypatch):
 def test_a_webhook_out_of_order_is_left_alone_for_the_cycle(web, monkeypatch):
     calls = []
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, stream):
         calls.append(json)
         raise OSError('timeout')
     monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
@@ -530,6 +534,7 @@ def test_a_webhook_out_of_order_is_left_alone_for_the_cycle(web, monkeypatch):
 
     class Broken:
         status_code = 500
+        close = staticmethod(lambda: None)
     monkeypatch.setattr(crawler.requests, 'post', lambda *a, **k: calls.append(1) or Broken)
     for _ in range(20):
         db.queue_webhook({'page_url': '/b'})
@@ -920,7 +925,7 @@ def test_http_and_https_rows_of_an_old_database_are_not_gone(web, monkeypatch):
     conn.close()
     for _ in range(3):
         crawler.SiteWatcher().run_cycle()
-    assert sent == [] and len(_all("SELECT id FROM Pages WHERE status='archived'")) == 3
+    assert sent == [] and len(_all("SELECT id FROM Pages WHERE status='archived'")) == 2
 
 
 def test_gone_is_reported_once_through_a_robots_block(web, monkeypatch):
@@ -966,10 +971,10 @@ def hooked(web, monkeypatch):
         url, sent, code = 'https://hk.example/a', [], 200
     hook = Hook()
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, stream):
         if hook.code == 200:
             hook.sent.append((json['event'], json['new_version_id']))
-        return type('R', (), {'status_code': hook.code})
+        return type('R', (), {'status_code': hook.code, 'close': lambda: None})
     monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
     monkeypatch.setattr(crawler.requests, 'post', post)
     web[hook.url] = (200, _html('A'))
@@ -996,11 +1001,11 @@ def test_an_event_survives_a_crash_before_it_is_sent(web, hooked, monkeypatch, p
 def test_events_that_are_always_refused_do_not_hold_up_the_rest(hooked, monkeypatch):
     sent = []
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, stream):
         bad = json['page_url'].startswith('/bad')
         if not bad:
             sent.append(json['page_url'])
-        return type('R', (), {'status_code': 500 if bad else 200})
+        return type('R', (), {'status_code': 500 if bad else 200, 'close': lambda: None})
     monkeypatch.setattr(crawler.requests, 'post', post)
     for page in ['/bad%d' % i for i in range(crawler.MAX_WEBHOOK_FAILURES)] + ['/x', '/y']:
         db.queue_webhook({'page_url': page})
@@ -1076,3 +1081,95 @@ def test_a_page_whose_site_was_added_again_during_the_fetch(web, hooked, monkeyp
     monkeypatch.setattr(crawler, 'http_get', slow)
     hooked.watcher.run_cycle()
     assert _all('SELECT COUNT(*) FROM PageVersions') == [(0,)] and _all('SELECT status FROM Pages') == [('pending',)]
+
+
+def test_hidden_text_is_not_on_the_page():
+    def text(html, *a):
+        return utils.extract_page_text(html, *a)
+    first, second = '<b>$10</b><b hidden>$20</b>', '<b style="color:red; Display: none">$10</b><b>$20</b>'
+    assert (text(first), text(second)) == ('$10', '$20')
+    assert text('<div><i hidden>a</i>b</div>', 'div') == 'b'
+    # Hidden until its scripts have run, or picked by the owner: better than nothing.
+    assert text('<body style="display:none"><p>All</p></body>') == 'All'
+    assert text('<p>x</p><i id="p" hidden>5</i>', '#p') == '5'
+
+
+def test_a_selector_does_not_fit_plain_text(web, monkeypatch):
+    url = 'https://sel.example/a'
+    web[url] = (200, '<p id="price">$5</p>')
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True, css_selector='#price')
+    sw.run_cycle()
+    monkeypatch.setattr(crawler, 'http_get', lambda *a, **k: (200, {'content-type': 'text/plain'}, 'Maintenance'))
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions') == [('$5',)]
+    assert _all('SELECT status FROM Pages') == [('no text in the watched part',)]
+
+
+def test_same_etag_on_the_next_page_of_a_redirect(web, monkeypatch):
+    url, target = 'https://tag.example/latest', ['/mon']
+
+    def get(asked, etag=None, **kw):
+        headers = {'content-type': 'text/html', 'etag': '"1"', 'x-final-url': 'https://tag.example' + target[0]}
+        return (304, headers, '') if etag == '"1"' else (200, headers, _html('Page ' + target[0]))
+    monkeypatch.setattr(crawler, 'http_get', get)
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    for target[0] in ('/mon', '/mon', '/tue', '/tue'):
+        sw.run_cycle()
+    assert len(_all('SELECT * FROM PageVersions')) == 2 and len(_all('SELECT * FROM Changes')) == 1
+
+
+def test_a_new_version_drops_the_etag_of_the_old_one(web, hooked):
+    db.mark_page_archived(1, 'now', ('"A"', None))
+    db.insert_version_with_change(1, 1, 'now', 'B', 'h', [], prev_vid=1)  # and then a crash
+    assert _all('SELECT etag FROM Pages') == [(None,)]
+
+
+def test_events_of_a_removed_site_are_not_sent(hooked):
+    db.queue_webhook({'site_id': 1, 'page_url': 'a'})
+    db.queue_webhook({'site_id': 2, 'page_url': 'b'})
+    db.remove_site(1)
+    assert [r['body'] for r in db.queued_webhooks()] == ['{"site_id": 2, "page_url": "b"}']
+
+
+def test_http_and_https_rows_of_one_page_are_read_once(web):
+    root = 'http://tw.example'
+    web[root] = (200, _html('Home'))
+    for scheme in ('http', 'https'):
+        web[scheme + '://tw.example/a'] = (200, _html('A'))
+    _sites_crawl(root)
+    conn = db.get_conn()
+    for scheme in ('https', 'http'):
+        conn.execute("INSERT INTO Pages (site_id, url, normalized_url) VALUES (1, ?, ?)", (scheme + '://tw.example/a',) * 2)
+    conn.commit()
+    conn.close()
+    crawler.SiteWatcher().run_cycle()
+    assert _all("SELECT url, status FROM Pages WHERE url LIKE '%/a' ORDER BY url") == [
+        (root + '/a', 'archived'), ('https://tw.example/a', 'second address of a page')]
+
+
+def test_a_webhook_that_never_finishes_its_answer(web, monkeypatch):
+    import http.server
+    import threading
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b'.')
+                    done.wait(0.05)
+            except OSError:
+                done.set()
+
+        def log_message(self, *a):
+            pass
+    done = threading.Event()
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Slow) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://127.0.0.1:%d/' % server.server_port)
+        assert crawler._post_webhook({'page_url': 'a'}) is True
+        assert done.wait(5)  # hung up on
+        server.shutdown()

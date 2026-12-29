@@ -17,7 +17,7 @@ def js_site(tmp_path, monkeypatch):
     """A local site whose text comes from /data. js_site.data is that text."""
     class Handler(http.server.BaseHTTPRequestHandler):
         data = 'Bread costs $4'
-        asked, pages = [], {}
+        asked, pages, errors, wait = [], {}, {}, {}
 
         def do_GET(self):
             self.asked.append(self.headers['Host'].partition(':')[0] + self.path)
@@ -37,6 +37,8 @@ def js_site(tmp_path, monkeypatch):
                           '/': (JS_PAGE, 'text/html'), '/data': (self.data.encode(), 'text/plain'),
                           '/two': (b'<p>Second page</p>', 'text/html'),
                           '/file.zip': (b'PK', 'application/zip')}.get(self.path, (b'', None))
+            time.sleep(self.wait.get(self.path, 0))
+            body = self.errors.get(self.path, body)
             self.send_response(200 if kind else 404)
             self.send_header('Content-Type', kind or 'text/html')
             self.end_headers()
@@ -47,7 +49,7 @@ def js_site(tmp_path, monkeypatch):
 
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(browser, 'PAUSE_MS', 300)
+    monkeypatch.setattr(browser, 'QUIET_MS', 400)
     Handler.root = 'http://127.0.0.1:%d' % server.server_port
     monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'b.db')
     monkeypatch.setattr(crawler.time, 'sleep', lambda s: None)
@@ -188,8 +190,6 @@ def test_a_picture_that_never_comes_does_not_fail_the_page(js_site, monkeypatch)
     with socket.create_server(('127.0.0.1', 0)) as silent:  # takes connections, never answers
         js_site.pages = {}
         _page(js_site, '/pic', '<p>Price 5</p><img src="http://127.0.0.1:%d/x.png">' % silent.getsockname()[1])
-        monkeypatch.setattr(browser, 'LOAD_TIMEOUT_MS', 500)
-        monkeypatch.setattr(browser, 'SETTLE_TIMEOUT_MS', 500)
         with browser.Browser('test') as b:
             assert 'Price 5' in b.get(js_site.root + '/pic')[2]
 
@@ -199,9 +199,24 @@ def test_a_browser_that_hangs_is_replaced(js_site, monkeypatch):
     with browser.Browser('test') as b:
         monkeypatch.setattr(browser, 'GET_SECONDS', 1)
         with monkeypatch.context() as m:
-            m.setattr(b, '_settle', lambda page: page.wait_for_timeout(60_000))
+            m.setattr(b, '_settle', lambda page, waiting: page.wait_for_timeout(60_000))
             started = time.monotonic()
             assert b.get(js_site.root + '/two') == (0, {}, '')
             assert time.monotonic() - started < 20
         monkeypatch.setattr(browser, 'GET_SECONDS', 60)
         assert 'Second page' in b.get(js_site.root + '/two')[2]
+
+
+def test_late_answers_and_rewritten_addresses(js_site):
+    _needs_browser()
+    show = 'fetch("/slow").then(r => r.text()).then(t => { p.textContent = t })'
+    js_site.pages = {'/slow': (b'Price 10', 'text/plain')}
+    _page(js_site, '/refresh', '<meta http-equiv="refresh" content="0.2;url=/api"><p>Wait</p>')
+    _page(js_site, '/api', '<p id="p">Loading</p><script>setTimeout(() => { %s }, 200)</script>' % show)
+    _page(js_site, '/?/app', '<p>App</p><script>history.replaceState(null, "", "/app")</script>')
+    js_site.errors = {'/app': b'<script>location.replace("/?/app")</script>'}
+    js_site.wait = {'/slow': 1.2}
+    with browser.Browser('test') as b:
+        assert 'Price 10' in b.get(js_site.root + '/refresh')[2]
+        status, headers, html = b.get(js_site.root + '/app')  # as on GitHub Pages
+        assert status == 200 and 'App' in html and headers['x-final-url'] == js_site.root + '/app'

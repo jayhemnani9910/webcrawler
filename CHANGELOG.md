@@ -31,6 +31,7 @@ There are no tagged releases yet.
 - Per-site ignore patterns: matching text does not count as a change.
 
 ### Changed
+- **Before upgrading a Docker setup:** the signing key used to live inside the container and is lost with it, and then older versions no longer verify. Copy it out first with `docker compose cp watcher:/app/keys ./old-keys`. After the upgrade put it back: `docker compose cp ./old-keys/. watcher:/var/lib/website-watcher/keys/`, then `docker compose exec -u root watcher chown -R watcher /var/lib/website-watcher/keys` and `docker compose restart`.
 - Upgrading an old database merges two entries for one site (`https://a.com` and `https://a.com/menu`): the first gets the pages and versions of the second, which is turned off. Left alone, every change would be reported twice.
 - New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.
 - New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.

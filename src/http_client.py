@@ -98,7 +98,7 @@ class TooSlow(Exception):
     """A whole request took longer than it may."""
 
 
-def _within(seconds, work):
+def within(seconds, work):
     """work()'s result; raises TooSlow when it takes longer than seconds. The timeout
     of requests starts again with every byte, so a server that drips its headers, or
     sends packed data that unpacks to nothing, held up every other site for good."""
@@ -148,7 +148,7 @@ def get_file(url: str, user_agent: str, limit: int) -> Tuple[int, bytes]:
                 if len(body) > limit or time.monotonic() - started > MAX_BODY_SECONDS:
                     break
             return r.status_code, bytes(body[:limit])
-    return _within(MAX_BODY_SECONDS + 10, read)
+    return within(MAX_BODY_SECONDS + 10, read)
 
 
 def _read_page(url, hdrs, timeout, retry_wait):
@@ -194,7 +194,7 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
     last_exc = None
     for attempt in range(retries):
         try:
-            answer = _within(MAX_BODY_SECONDS + timeout, lambda: _read_page(
+            answer = within(MAX_BODY_SECONDS + timeout, lambda: _read_page(
                 url, hdrs, timeout, attempt if attempt < retries - 1 else None))
             if isinstance(answer, tuple):
                 return answer

@@ -204,8 +204,9 @@ def test_change_is_posted_to_the_webhook(site, monkeypatch):
 
     class Ok:
         status_code = 200
+        close = staticmethod(lambda: None)
 
-    monkeypatch.setattr(crawler.requests, 'post', lambda url, json, timeout: posts.append((url, json)) or Ok())
+    monkeypatch.setattr(crawler.requests, 'post', lambda url, json, timeout, stream: posts.append((url, json)) or Ok())
     a = site.root + '/a'
     site.pages = {site.root: (200, '<html></html>'), a: (200, _page('opening hours 8 to 5'))}
     monkeypatch.delenv('WPS_WEBHOOK_URL', raising=False)

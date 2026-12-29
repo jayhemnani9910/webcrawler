@@ -22,7 +22,7 @@ except Exception:
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, get as http_get, get_file, is_private
+from .http_client import FINAL_URL, get as http_get, get_file, is_private, within
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -192,6 +192,7 @@ logger = logging.getLogger(__name__)
 # cycle one timeout and not one per change.
 _webhook_down = False
 MAX_WEBHOOK_FAILURES = 5
+MAX_WEBHOOK_SECONDS = 30
 
 
 def _post_webhook(change):
@@ -201,7 +202,9 @@ def _post_webhook(change):
     # Only the host goes in the log: webhook URLs often carry a secret token.
     host = urlparse(url).hostname
     try:
-        r = requests.post(url, json=change, timeout=10)
+        # Only the status counts. An answer that never ended held up the crawl.
+        r = within(MAX_WEBHOOK_SECONDS, lambda: requests.post(url, json=change, timeout=10, stream=True))
+        r.close()
         if getattr(r, 'history', None) and r.request.method != 'POST' and (
                 r.history[0].status_code == 301 or urlparse(r.url).path.rstrip('/') == urlparse(url).path.rstrip('/')):
             # The hook has moved (https://, a slash at the end), and the redirect made
@@ -472,6 +475,7 @@ class SiteWatcher:
         cur = conn.cursor()
         rows = cur.execute("SELECT * FROM Pages WHERE site_id=? ORDER BY last_checked IS NOT NULL, last_checked, id", (site_id,)).fetchall()
         conn.close()
+        rows = self._without_twins(rows, root)
         archive_failures = 0
         for n, row in enumerate(rows):
             if n and time.monotonic() - started > MAX_SITE_SECONDS:
@@ -546,6 +550,11 @@ class SiteWatcher:
                 else:
                     self._maybe_sleep(site_id, crawl_delay)
                     status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
+                    if status == 304 and last_ver and last_ver['read_from'] is not None and (
+                            self._read_from(site_row, url, resp_headers) != last_ver['read_from']):
+                        # It leads to another page than last time, which may well use the same ETag.
+                        self._maybe_sleep(site_id, crawl_delay)
+                        status, resp_headers, body = fetch(url)
                     self._last_request_time[site_id] = time.time()
                     if not self._settings_now(site_row, row):
                         break  # removed meanwhile; its ids may be another site's by now
@@ -590,8 +599,9 @@ class SiteWatcher:
                             'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
-                if site_row['css_selector'] and not plain:
-                    text = utils.extract_page_text(html, site_row['css_selector'])
+                if site_row['css_selector']:
+                    # Plain text has no elements: "Maintenance" is not the new price.
+                    text = '' if plain else utils.extract_page_text(html, site_row['css_selector'])
                 elif not site_row['whole_page']:
                     text = utils.extract_readable_text(html)
                 elif plain:
@@ -626,9 +636,8 @@ class SiteWatcher:
             new_seen = utils.drop_ignored(text, ignore)
             # A page read in a new way is not a changed page: store it, report nothing.
             read_as = db.reading_settings(site_row)
-            read_from = '' if utils.same_address(final_url, url, urlparse(root).netloc) else final_url
-            if from_archive:
-                read_from = None  # a snapshot does not tell whether the page redirected
+            # A snapshot does not tell whether the page redirected.
+            read_from = None if from_archive else self._read_from(site_row, url, {FINAL_URL: final_url})
             reread = bool(last_ver and last_ver['read_as'] and last_ver['read_as'] != read_as)
             if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
                 if (last_ver['read_as'], last_ver['read_from']) != (read_as, read_from):
@@ -787,6 +796,28 @@ class SiteWatcher:
         # Whatever that page's status says, it answered just now. Only one that may not
         # be read is no use as the place to watch this text.
         return bool(other and other['id'] != page_row['id'] and other['status'] != 'blocked by robots.txt')
+
+    @staticmethod
+    def _without_twins(rows, root):
+        """rows without the second of a page that an old database holds as http:// and
+        as https://. Both were read, and every change was reported twice."""
+        def rank(row):
+            return bool(db.latest_page_version(row['id'])), row['url'].partition(':')[0] == urlparse(root).scheme, -row['id']
+        best, twins = {}, set()
+        for row in rows:
+            key = row['normalized_url'].partition('://')[2]
+            other = best.setdefault(key, row)
+            if other is not row:
+                best[key], worse = (row, other) if rank(row) > rank(other) else (other, row)
+                twins.add(worse['id'])
+                db.set_page_status(worse['id'], 'second address of a page')
+        return [row for row in rows if row['id'] not in twins]
+
+    @staticmethod
+    def _read_from(site_row, url, resp_headers):
+        """Where a redirect led, '' when the page answered at its own address."""
+        final_url = resp_headers.get(FINAL_URL) or url
+        return '' if utils.same_address(final_url, url, urlparse(site_row['normalized_root']).netloc) else final_url
 
     @staticmethod
     def _settings(row):
