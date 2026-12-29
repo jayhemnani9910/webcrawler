@@ -70,7 +70,7 @@ python -m src.main add-site https://example.com/jobs --only-page --browser
 
 With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. Nor is what a page loads only when you scroll down. Where a page's own request for its data fails, what it shows instead ("Loading...") counts as its text. The Docker image does not include a browser.
 
-A public site cannot send the crawler, or a page in its browser, into your own network. That does not hold against a hostile site that plays with what its name resolves to: do not watch sites you distrust from a network with open devices in it.
+A public site cannot send the crawler into your own network. With `--browser`, a page that moves itself to an address there gets one request through, as in any browser; the answer is not stored. None of this holds against a hostile site that plays with what its name resolves to: do not watch sites you distrust from a network with open devices in it.
 
 ## What it does not see
 
