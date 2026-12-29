@@ -40,7 +40,7 @@ To run the web UI in Docker instead:
 
 ```bash
 docker build -t webcrawler .
-docker run --rm -p 127.0.0.1:1212:1212 -v webcrawler-data:/var/lib/website-watcher -e WPS_DB_PATH=/var/lib/website-watcher/watcher.db -e WPS_KEYS_DIR=/var/lib/website-watcher/keys webcrawler
+docker run --rm -p 127.0.0.1:1212:1212 -v webcrawler-data:/var/lib/website-watcher -e WPS_DB_PATH=/var/lib/website-watcher/watcher.db -e WPS_KEYS_DIR=/var/lib/website-watcher/keys -e WPS_ANCHOR_DIR=/var/lib/website-watcher/anchors webcrawler
 ```
 
 Or run the web UI and a crawler that works every 2 hours, with the database, keys, anchors and logs on a named volume:
@@ -126,6 +126,21 @@ To restore, first put `keys/` back. The database file must not exist yet, and an
 
 ```bash
 gunzip -c backups/watcher.db.<time>.sql.gz > restore.sql && sqlite3 watcher.db < restore.sql && python -m src.main verify
+```
+
+With Docker Compose, save the whole volume, keys included, and keep the file in a safe place:
+
+```bash
+docker compose stop
+docker compose run --rm -T watcher tar cz -C /var/lib/website-watcher . > backup.tgz
+docker compose start
+```
+
+To restore it on a new machine, before the first `docker compose up`:
+
+```bash
+docker compose build watcher
+docker compose run --rm -T watcher tar xz -C /var/lib/website-watcher < backup.tgz
 ```
 
 ## Tests
