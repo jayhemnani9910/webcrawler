@@ -862,6 +862,17 @@ def test_an_old_question_does_not_delete_another_site(web, monkeypatch):
     assert _all('SELECT root_url FROM Sites') == [('https://second.example/b',)]
 
 
+def test_search_in_a_long_price_list_does_not_take_minutes(web):
+    web['https://list.example/a'] = (200, '<br>'.join('Screw M%d in stock 1.01 euro' % i for i in range(16000)))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://list.example/a', only_page=True)
+    sw.run_cycle()
+    started = time.monotonic()
+    hits = db.search_page_versions('stock AND euro')
+    assert time.monotonic() - started < 2
+    assert '<b>stock</b>' in hits[0]['snippet'] and len(hits[0]['snippet']) < 300
+
+
 def test_a_page_inside_this_network_is_not_read(web, monkeypatch):
     root, inside = 'https://pub.example', 'https://in.pub.example/router'
     web[root] = (200, _html('Home') + '<a href="%s">x</a>' % inside)

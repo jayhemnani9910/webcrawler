@@ -705,10 +705,15 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
     matches in <b>."""
     conn = get_conn()
     conn.create_function('excerpt', 1, lambda text: _excerpt(text, _like_query(query_text)[2]))
+    # snippet() takes a time that grows with the square of the hits in a text: over a
+    # minute for ten versions of a long price list, with the web UI waiting.
+    word = next((w for w in re.findall(r'\w+', query_text) if w not in ('AND', 'OR', 'NOT', 'NEAR')), query_text)
+    conn.create_function('long_excerpt', 1, lambda text: _excerpt(text, word))
     rows = _search(
         conn.cursor(), query_text, site_id, date_prefix,
         "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
-        " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet",
+        " CASE WHEN length(pv.content_text) > 50000 THEN long_excerpt(pv.content_text)"
+        " ELSE snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) END as snippet",
         " ORDER BY bm25(PageVersionsFTS), pv.id LIMIT ? OFFSET ?",
         "SELECT pv.id as page_version_id, pv.content_hash, excerpt(pv.content_text) as snippet,"
         " pv.site_id, pv.archived_at, pv.page_id, p.url",
