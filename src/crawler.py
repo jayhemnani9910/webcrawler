@@ -119,7 +119,9 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
     seen = set()
     found = []
     while queue and len(seen) < MAX_SITEMAPS and len(found) < MAX_SITEMAP_URLS:
-        url = next(pages_to_watch(root_url, [queue.pop(0)]))  # https:// and with the login, like a page
+        url = queue.pop(0)
+        if '@' in root_netloc:
+            url = next(pages_to_watch(root_url, [url]))  # https:// and with the login, like a page
         if url in seen:
             continue
         seen.add(url)
@@ -169,11 +171,12 @@ def with_login(root, url):
 
 
 def pages_to_watch(root, urls):
-    """The URLs found on a site, always in the same order, the root and its scheme first:
-    of two addresses for one page (http and https) the first is kept. On an https:// site
+    """The URLs found on a site, always in the same order, the root, its scheme and its name
+    first: of two addresses for one page (http and https, with and without www.) the first is kept. On an https:// site
     its own http:// links, from an old sitemap say, become https://."""
     scheme, host = urlparse(root).scheme, utils.site_host(urlparse(root).netloc)
-    for u in sorted(urls, key=lambda u: (u != root, not u.startswith(scheme + ':'), u)):
+    own = urlparse(root).netloc.rpartition('@')[2]
+    for u in sorted(urls, key=lambda u: (u != root, not u.startswith(scheme + ':'), urlparse(u).netloc.rpartition('@')[2] != own, u)):
         if root.startswith('https://') and u.startswith('http://') and utils.site_host(urlparse(u).netloc) == host:
             u = 'https' + u[4:]
         yield with_login(root, u)
