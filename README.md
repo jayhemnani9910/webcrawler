@@ -72,7 +72,7 @@ pip install playwright && playwright install chromium
 python -m src.main add-site https://example.com/jobs --only-page --browser
 ```
 
-With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. Nor is what a page loads only when you scroll down. Where a page's own request for its data fails, what it shows instead ("Loading...") counts as its text. The Docker image does not include a browser.
+With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the page has asked for nothing for 1.5 seconds, or after 15 seconds. It is slower, and text inside iframes is not read. Nor is what a page loads only when you scroll down. Where a page's own request for its data fails, takes longer than that or starts only after a longer pause, what it shows until then ("Loading...") counts as its text: an answer that is late now and then looks like a change and back. Closed web components are not read either. The Docker image does not include a browser.
 
 A public site cannot send the crawler into your own network. With `--browser`, a page that moves itself or a window it opens to an address there can send requests, as in any browser; the answers are not stored. ArchiveBox, if installed, follows redirects by its own rules, and keeps what it finds in its own archive. None of this holds against a hostile site that plays with what its name resolves to: do not watch sites you distrust from a network with open devices in it.
 
