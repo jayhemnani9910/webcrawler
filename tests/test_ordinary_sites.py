@@ -4,6 +4,7 @@ each, and by hand what must be reported. Nothing missed, nothing invented.
 A rule for how some website behaves has to keep all of these right."""
 import http.server
 import itertools
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -133,6 +134,8 @@ def latin1():
     return {'/': menu('5 €'), '/about': ABOUT}, [
         ('a price', {'/': menu('6 €')}, {'/': ('Crème brûlée 5 €', 'Crème brûlée 6 €')}, []),
         ('an accent', {'/': menu('6 €', 'Creme brûlée')}, {'/': ('Crème brûlée 6 €', 'Creme brûlée 6 €')}, []),
+        ('and another', {'/': menu('6 €', 'Creme brulée à la carte')}, {'/': ('Creme brûlée 6 €', 'Creme brulée à la carte 6 €')}, []),
+        ('one letter', {'/': menu('6 €', 'Creme brulée á la carte')}, {'/': ('Creme brulée à la carte 6 €', 'Creme brulée á la carte 6 €')}, []),
     ]
 
 
@@ -172,6 +175,14 @@ def serve(tmp_path, monkeypatch):
         server.server_close()
 
 
+# The days on which a page shows a picture it did not have.
+NEW_IMAGES = {'a new head line on top': ['/vote.jpg?v=3']}
+
+
+def new_images(root):
+    return [url[len(root):] for r in db.recent_changes(limit=1000)[::-1] for url in json.loads(r['new_image_urls'])]
+
+
 def crawl(monkeypatch, root):
     """One crawl as ({path: (removed, added)}, [paths that are gone])."""
     events = []
@@ -203,6 +214,12 @@ def test_days_of_a_site(site, serve, monkeypatch):
         pages.update(edits)
         assert crawl(monkeypatch, root) == (changes, gone), what
         assert crawl(monkeypatch, root) == ({}, []), 'the day after ' + what
+    assert new_images(root) == [url for day in days for url in NEW_IMAGES.get(day[0], [])]
+    conn = db.get_conn()
+    unread = [r[0][len(root):].partition('&sid=')[0] for r in conn.execute("SELECT url FROM Pages WHERE status!='archived'")]
+    status = conn.execute('SELECT status FROM Sites').fetchone()[0]
+    conn.close()
+    assert sorted(unread) == sorted(sum((day[3] for day in days), []) + (['/files/manual.pdf'] if site is docs else [])) and status == 'ok'
     counts, failures = verify_all()
     assert counts['checked'] >= len(days) and not failures
 

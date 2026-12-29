@@ -71,12 +71,13 @@ With `--browser`, or "Load pages with: a headless browser" on the edit page, a s
 ## What it does not see
 
 - Showing or hiding a part of a page. Hidden text, in a closed tab say, is read like any other, so an edit in it does count.
-- Menus (`<nav>`), iframes, text drawn as a picture, and values that only stand in an attribute.
+- Menus (`<nav>`), unless a selector names one. Pages inside an iframe, text drawn as a picture, and values that only stand in an attribute.
+- With "main article only", which sites from older versions keep until switched on the edit page: whatever readability takes for no part of the article, hidden text mostly included.
 - Images that load later (`data-src`) are not listed as new images.
 - A page that redirects to a watched page of the site or to a login counts as gone. One that redirects anywhere else is followed: its change shows the text found there.
 - Clocks, counters and random boxes are changes like any other, until an ignore pattern or a CSS selector leaves them out.
 - That two addresses are one page (`/` and `/index.html`, `/x` and `/x/` with `--only-page`, or an old address that redirects to a page found only later). Each is watched, so a change is reported for both.
-- After an upgrade from a version before signed records, the first change of a page can list extra lines: older versions misread `£`, `é` and the like on some pages. If only such letters differ, the new text is stored and nothing is reported.
+- After an upgrade from a version before signed records, the first change of a page can list extra lines: older versions misread `£`, `é` and the like on some pages. If nothing else differs, the new text is stored and nothing is reported.
 
 ## Web UI and API
 

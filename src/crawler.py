@@ -662,7 +662,7 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
-            if last_ver and not last_ver['read_as'] and utils.same_plain_letters(old_seen, new_seen):
+            if last_ver and not last_ver['read_as'] and utils.was_misread(old_seen, new_seen):
                 reread = True  # stored by an older version, which misread some letters
             # Sign the page, time and previous version together with the text's hash.
             record = envelope.build(url, archived_at, h, images, last_ver['content_hash_chain'] if last_ver else None)

@@ -1184,7 +1184,9 @@ def test_a_site_with_an_accented_name():
     assert utils.is_site_url(root + ':8443/a', 'xn--mnchen-3ya.example:8443')
 
 
-def test_robots_and_sitemaps_are_asked_for_as_the_sites_agent(monkeypatch):
+def test_robots_and_sitemaps_are_asked_for_as_the_sites_agent(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'agent.db')
+    monkeypatch.setattr(crawler.time, 'sleep', lambda s: None)
     asked = []
     monkeypatch.setattr(crawler, 'get_file', lambda url, ua, *a: asked.append((url, ua)) or (404, b''))
     monkeypatch.setattr(crawler, 'http_get', lambda url, ua=None, *a, **k: (200, {'content-type': 'text/html'}, _html('Hi')))
@@ -1388,3 +1390,9 @@ def test_run_goes_on_when_nobody_reads_its_output(web, monkeypatch):
     monkeypatch.setattr(sys, 'stdout', Gone())
     _cli(monkeypatch, 'run', '--once')
     assert cycles == [1]
+
+
+def test_only_misread_letters_count_as_misread():
+    assert utils.was_misread('Caf\u00c3\u00a9, \u00c2\u00a35', 'Café, £5')
+    assert not utils.was_misread('Открыто в субботу', 'Открыто в воскресенье')
+    assert not utils.was_misread('Café', 'Cafè') and not utils.was_misread('Café Â£5', 'Cafés £5')
