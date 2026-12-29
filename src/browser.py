@@ -152,7 +152,7 @@ class Browser:
         user, _, password = login.partition(':')
         url = parts._replace(netloc=host).geturl()
         # Spelled as Chrome does, or it does not get the login.
-        origin = '%s://%s' % (parts.scheme, ascii_host(host))
+        origin = '%s://%s' % (parts.scheme, ascii_host(host).removesuffix({'http': ':80', 'https': ':443'}[parts.scheme]))
         # A new one for every page: what one page's scripts keep ("3 free articles read",
         # "recently viewed") changed the text of the next.
         self._context = self._browser.new_context(user_agent=self.user_agent, accept_downloads=False,

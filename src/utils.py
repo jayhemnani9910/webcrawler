@@ -32,15 +32,22 @@ def normalize_root(url: str) -> str:
     return f"{p.scheme.lower() or 'https'}://{login}{at}{host.lower()}"
 
 def ascii_host(netloc: str) -> str:
-    """netloc in lower case, without the port that needs no naming, "münchen.de" as
-    the "xn--mnchen-3ya.de" that a server puts in its links and redirects."""
+    """netloc in lower case, "münchen.de" as the "xn--mnchen-3ya.de" that a server
+    puts in its links and redirects."""
     login, at, netloc = netloc.rpartition('@')  # a password keeps its capitals
-    netloc = netloc.lower().removesuffix(':443').removesuffix(':80')
+    netloc = netloc.lower()
     host, colon, port = netloc.partition(':')
     try:
         return login + at + (netloc if netloc.isascii() else idna.encode(host, uts46=True).decode('ascii') + colon + port)
     except idna.IDNAError:
         return login + at + netloc
+
+
+def without_usual_port(url: str) -> str:
+    """https://host:443/a, as some sites behind a proxy write their links, is https://host/a."""
+    p = urlparse(url)
+    port = {'http': ':80', 'https': ':443'}.get(p.scheme)
+    return p._replace(netloc=p.netloc.removesuffix(port)).geturl() if port and p.netloc.endswith(port) else url
 
 
 def normalize_url(url: str, root_netloc: str) -> str:
@@ -55,11 +62,15 @@ def normalize_url(url: str, root_netloc: str) -> str:
           # phpBB: new on every visit. But /talk?session_id=3 is a page of a conference.
           and not (k.lower() in ('sid', 'sessionid', 'session_id') and re.fullmatch('[0-9a-f]{32}', v))]
     query = urlencode(qs, errors='surrogateescape')
+    # enforce same domain, treating the scheme's default port as equivalent to no port
+    default_port = {'http': ':80', 'https': ':443'}.get(scheme)
+    netloc_cmp = netloc[:-len(default_port)] if default_port and netloc.endswith(default_port) else netloc
+    root_cmp = root_netloc[:-len(default_port)] if default_port and root_netloc.endswith(default_port) else root_netloc
     # Fold only "www." into the root host. Folding every subdomain gave
     # blog.example.com/about and example.com/about one normalized_url, and the
     # unique key on it dropped the second page.
     # Nor does a login count: a page's own links do not repeat it.
-    if netloc.rpartition('@')[2].removeprefix('www.') == ascii_host(root_netloc).rpartition('@')[2].removeprefix('www.'):
+    if netloc_cmp.rpartition('@')[2].removeprefix('www.') == ascii_host(root_cmp).rpartition('@')[2].removeprefix('www.'):
         netloc = root_netloc
     return urlunparse((scheme, netloc, path.rstrip('/') or '/', '', query, ''))
 
@@ -376,7 +387,9 @@ def is_same_site(netloc: str, root_netloc: str) -> bool:
     """
     netloc = ascii_host(netloc or '').rpartition('@')[2]
     root_netloc = ascii_host(root_netloc or '').rpartition('@')[2].removeprefix('www.')
-    return netloc == root_netloc or netloc.endswith('.' + root_netloc)
+    # A site typed as https://host:443 has links without the port.
+    roots = {root_netloc, root_netloc.removesuffix(':443').removesuffix(':80')}
+    return any(netloc == root or netloc.endswith('.' + root) for root in roots)
 
 
 def is_site_url(url: str, root_netloc: str) -> bool:

@@ -136,6 +136,7 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
         is_index = any(parent == 'sitemap' for parent, _ in locs)
         for _, u in locs:
             try:
+                u = utils.without_usual_port(u or '')
                 if not u or not utils.is_site_url(u, root_netloc):
                     continue
             except ValueError:
@@ -181,7 +182,7 @@ def homepage_links(root, resp_headers, html):
     """Links on a site's homepage. They start from where it redirected to, unless
     that is another domain: its links would all count as off-site."""
     root_netloc = urlparse(root).netloc
-    base = resp_headers.get(FINAL_URL) or root
+    base = utils.without_usual_port(resp_headers.get(FINAL_URL) or root)
     return extract_internal_links(html, base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root, root_netloc, limit=30)
 
 
@@ -198,7 +199,7 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
             continue
         # Without the #part: twenty links into one page are one page.
         try:
-            full = urldefrag(urljoin(base_url, href)).url
+            full = utils.without_usual_port(urldefrag(urljoin(base_url, href)).url)
             p = urlparse(full)
         except ValueError:
             continue  # "http://[x": one broken link used to lose all the others

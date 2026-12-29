@@ -2038,9 +2038,16 @@ def test_a_link_with_spaces_around_it_is_the_page_it_names(web):
     assert {url for url, in _all('SELECT url FROM Pages')} == {root, root + '/about', root + '/team'}
 
 
-@pytest.mark.parametrize('typed, port', [('https://proxy.example', ':443'), ('https://proxy.example:443', ''), ('http://proxy.example', ':80')])
-def test_links_may_name_the_usual_port(web, typed, port):
-    root = typed.partition(':')[0] + '://proxy.example'
-    web[typed] = (200, _html('Home') + '<a href="%s%s/a">a</a>' % (root, port))
+@pytest.mark.parametrize('typed, link, watched', [
+    ('https://proxy.example', 'https://proxy.example:443/a', 'https://proxy.example/a'),
+    ('https://proxy.example:443', 'https://proxy.example/a', 'https://proxy.example/a'),
+    ('http://proxy.example', 'http://proxy.example:80/a', 'http://proxy.example/a'),
+    ('https://u:p@proxy.example', 'http://proxy.example:80/a', 'https://u:p@proxy.example/a'),
+    ('https://proxy.example', 'http://proxy.example:443/a', None)])  # nothing answers there
+def test_links_may_name_the_usual_port(web, typed, link, watched):
+    web[typed] = (200, _html('Home') + '<a href="%s">a</a>' % link)
     crawler.SiteWatcher().add_site(typed)
-    assert {url for url, in _all('SELECT url FROM Pages')} == {typed, root + port + '/a'}
+    if watched:
+        web[watched] = (200, _html('A'))
+    crawler.SiteWatcher().run_cycle()
+    assert dict(_all('SELECT url, status FROM Pages')) == {url: 'archived' for url in (typed, watched) if url}
