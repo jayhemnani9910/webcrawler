@@ -924,6 +924,41 @@ def test_run_names_a_change_when_a_site_is_removed_meanwhile(web, monkeypatch, c
     capsys.readouterr()
     _cli(monkeypatch, 'run', '--once')
     assert '1 change,' in capsys.readouterr().out
+    # And not again in the next crawl, whatever the clock said in this one.
+    conn = db.get_conn()
+    conn.execute("UPDATE Changes SET detected_at='2099-01-01T00:00:00'")
+    conn.commit()
+    conn.close()
+    _cli(monkeypatch, 'run', '--once')
+    assert 'change' not in capsys.readouterr().out
+
+
+def test_a_refused_webhook_stays_when_a_site_is_removed_meanwhile(web, monkeypatch):
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hook.example')
+    site = crawler.SiteWatcher().add_site('https://b.example/b', only_page=True)
+    for event in ({'n': 'A1'}, {'n': 'A2'}, {'n': 'B', 'site_id': site}):
+        db.queue_webhook(event)
+
+    def post(event, **kw):
+        if event['n'] == 'A1':
+            db.remove_site(site)
+            return False
+        return True
+    monkeypatch.setattr(crawler, '_post_webhook', post)
+    crawler.send_queued_webhooks()
+    assert [json.loads(r['body'])['n'] for r in db.queued_webhooks()] == ['A1']
+
+
+def test_output_cut_short_by_head_is_no_error(web):
+    web['https://long.example/a'] = (200, 'Price 5')
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://long.example/a', only_page=True)
+    sw.run_cycle()
+    web['https://long.example/a'] = (200, '<br>'.join('Line %d' % i for i in range(60000)))
+    sw.run_cycle()
+    out = subprocess.run('"%s" -m src.main changes | head -1; "%s" -m src.main status | true' % (sys.executable, sys.executable),
+                         shell=True, capture_output=True, text=True, env={**os.environ, 'WPS_DB_PATH': str(db.DB_PATH)})
+    assert 'https://long.example/a' in out.stdout and out.stderr == ''
 
 
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):

@@ -276,7 +276,7 @@ def notify_change(change):
     done = None if _webhook_down else _post_webhook(change)
     _webhook_down = done in (None, LATE)
     if done is True and queued:
-        db.drop_queued_webhook(queued)
+        db.drop_queued_webhook(queued, json.dumps(change))
     elif done is not True and not queued:
         db.queue_webhook(change)
 
@@ -303,7 +303,7 @@ def send_queued_webhooks():
             _webhook_down = True
             break
         if done is True:
-            db.drop_queued_webhook(row['id'])
+            db.drop_queued_webhook(row['id'], row['body'])
 
 
 def is_text_page(content_type):
@@ -349,6 +349,7 @@ class SiteWatcher:
         db.init_db()
         # track last request time per host to respect crawl-delay
         self._last_request_time = {}
+        self.changed = []  # the pages this cycle stored a change of
         self.not_stored = None  # the error when the database took nothing more in this cycle, a full disk say
 
     def _get_site_user_agent(self, site_id):
@@ -748,6 +749,8 @@ class SiteWatcher:
             if new_vid is None:
                 logger.info('Another crawl stored a version of %s first, skipping', url)
                 continue
+            if change:
+                self.changed.append(url)
             # anchor the signed record's hash, so the timestamp covers all of it, and store witness id (best-effort)
             try:
                 from .anchor import anchor_hash
@@ -774,6 +777,7 @@ class SiteWatcher:
                 logger.warning('Another crawl is still running, skipping this one')
                 return False
             db.check_writable()
+            self.changed = []
             self.not_stored = None
             send_queued_webhooks()
             self._crawl_active_sites()

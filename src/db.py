@@ -772,16 +772,6 @@ def recent_changes(site_id=None, limit=20, offset=0):
     return rows
 
 
-def changed_urls(since):
-    """The page of every change stored since then, newest first. Not by id: those of a
-    site removed meanwhile are used again."""
-    conn = get_conn()
-    rows = conn.execute("SELECT p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
-                        " LEFT JOIN Pages p ON p.id=pv.page_id WHERE c.detected_at>=? ORDER BY c.id DESC", (since,)).fetchall()
-    conn.close()
-    return [r[0] for r in rows]
-
-
 # A webhook that stays down must not grow the database for ever.
 MAX_QUEUED_WEBHOOKS = 1000
 
@@ -811,9 +801,10 @@ def queued_webhooks(limit=MAX_QUEUED_WEBHOOKS):
     return rows
 
 
-def drop_queued_webhook(queue_id):
+def drop_queued_webhook(queue_id, body):
+    # body too: the id may be another event's by now, when a site was removed meanwhile.
     with writing() as conn:
-        conn.execute('DELETE FROM WebhookQueue WHERE id=?', (queue_id,))
+        conn.execute('DELETE FROM WebhookQueue WHERE id=? AND body=?', (queue_id, body))
 
 
 def move_queued_webhook_last(queue_id):

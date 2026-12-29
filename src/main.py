@@ -6,7 +6,6 @@ import re
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlparse
@@ -217,7 +216,6 @@ def main():
         return
     if args.cmd == 'run':
         def job():
-            begun = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             say('Starting crawl cycle')
             conn = db.get_conn()
             if not conn.execute('SELECT 1 FROM Sites WHERE active=1').fetchone():
@@ -235,10 +233,9 @@ def main():
                 for line in unread_pages(conn, s['id']):
                     say(line)
             conn.close()
-            urls = db.changed_urls(begun)
-            if urls:
-                say(f"{len(urls)} change{'' if len(urls) == 1 else 's'}, `changes` shows them:")
-                for url in urls:
+            if sw.changed:
+                say(f"{len(sw.changed)} change{'' if len(sw.changed) == 1 else 's'}, `changes` shows them:")
+                for url in sw.changed:
                     say(printable(f'  {url}'))
             if sw.not_stored:
                 raise sqlite3.OperationalError(f'{sw.not_stored}. Not everything was stored')
@@ -264,6 +261,10 @@ if __name__ == '__main__':
     try:
         db.init_db()
         main()
+        sys.stdout.flush()
+    except BrokenPipeError:  # `changes | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)
     except KeyboardInterrupt:
         print('\nStopped')
         sys.exit(130)  # what a shell expects after Ctrl-C
