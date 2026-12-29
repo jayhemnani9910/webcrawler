@@ -152,7 +152,7 @@ def init_db():
         except sqlite3.OperationalError:
             pass  # another process added it first
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
-    # last_checked: when a crawl last tried the page, whatever came of it.
+    # last_checked: when a crawl last tried the page, whatever came of it but a 429.
     # typed: given to add-site, so kept even while it answers 404.
     for col in ('etag', 'last_modified', 'last_checked', 'typed'):
         if col not in page_cols:
@@ -537,11 +537,14 @@ def upsert_page(site_id, url, normalized_url):
 def set_page_status(page_id, status, event=None):
     """Record why a page was not read in this crawl, e.g. 'gone (404)', and queue
     event, if given, for the webhook. A gone page stays gone through a crawl that
-    could not look, or it would be reported gone again after it."""
+    could not look, or it would be reported gone again after it. One refused as "too
+    many requests" keeps its place in line: the same pages used up the site's limit in
+    every crawl, and the rest was never read."""
     keep = "status LIKE 'gone%' OR status LIKE 'redirects to%'" if status.startswith(('failed', 'blocked')) else '0'
     with writing() as conn:
-        conn.execute("UPDATE Pages SET status=CASE WHEN %s THEN status ELSE ? END, last_checked=? WHERE id=?" % keep,
-                     (status, datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), page_id))
+        conn.execute("UPDATE Pages SET status=CASE WHEN %s THEN status ELSE ? END,"
+                     " last_checked=CASE WHEN ?='failed (429)' THEN last_checked ELSE ? END WHERE id=?" % keep,
+                     (status, status, datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), page_id))
         if event:
             _queue_webhook(conn, event)
 

@@ -1940,3 +1940,24 @@ def test_a_full_disk_is_said_by_run(web, monkeypatch, capsys):
     assert 'completed' not in out
     _cli(monkeypatch, 'run', '--once')
     assert (out + capsys.readouterr().out).count('1 change,') == 1  # told once, now or then
+
+
+def test_a_site_that_answers_only_so_many_requests_gets_all_its_pages_read(web, monkeypatch):
+    root = 'https://strict.example'
+    pages = [root + '/p%d' % i for i in range(9)]
+    web[root] = (200, _html('Home') + ''.join('<a href="%s">p</a>' % p for p in pages))
+    web.update({p: (200, _html('Old')) for p in pages})
+    sw = crawler.SiteWatcher()
+    sw.add_site(root)
+    sw.run_cycle()
+    web.update({p: (200, _html('New')) for p in pages})
+    answer, left = crawler.http_get, [0]
+
+    def limited(url, *args, **kwargs):
+        left[0] -= 1
+        return answer(url, *args, **kwargs) if left[0] >= 0 else (429, {}, '')
+    monkeypatch.setattr(crawler, 'http_get', limited)
+    for _ in range(4):
+        left[0] = 5
+        sw.run_cycle()
+    assert _all("SELECT count(*) FROM PageVersions WHERE content_text='New'") == [(9,)]
