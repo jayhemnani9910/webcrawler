@@ -13,6 +13,9 @@ import os
 import requests
 import base64
 
+# Seconds for one ots command: a time server that hangs held up every later crawl.
+OTS_TIMEOUT = 60
+
 
 def _has_ots_cli() -> bool:
     return shutil.which('ots') is not None
@@ -36,7 +39,7 @@ def stamp_hash(content_hash: str, anchor_dir: Path) -> Optional[str]:
     if _has_ots_cli():
         tf = create_temp_file_for_hash(content_hash, anchor_dir)
         try:
-            res = subprocess.run(['ots', 'stamp', str(tf)], capture_output=True, text=True)
+            res = subprocess.run(['ots', 'stamp', str(tf)], capture_output=True, text=True, timeout=OTS_TIMEOUT)
             if res.returncode == 0:
                 # `ots stamp x.txt` writes x.txt.ots, not x.ots.
                 ots_path = tf.with_name(tf.name + '.ots')
@@ -66,7 +69,7 @@ def upgrade_ots(ots_path: str) -> bool:
     """
     if _has_ots_cli():
         try:
-            res = subprocess.run(['ots', 'upgrade', ots_path], capture_output=True, text=True)
+            res = subprocess.run(['ots', 'upgrade', ots_path], capture_output=True, text=True, timeout=OTS_TIMEOUT)
             return res.returncode == 0
         except Exception:
             return False
@@ -114,7 +117,7 @@ def fetch_proof(ots_path: str, anchor_dir: Path) -> Optional[bytes]:
 def verify_ots(ots_path: str) -> bool:
     if _has_ots_cli():
         try:
-            res = subprocess.run(['ots', 'verify', ots_path], capture_output=True, text=True)
+            res = subprocess.run(['ots', 'verify', ots_path], capture_output=True, text=True, timeout=OTS_TIMEOUT)
             return res.returncode == 0
         except Exception:
             return False

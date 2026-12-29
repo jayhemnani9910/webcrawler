@@ -111,3 +111,5 @@ def test_a_subdomain_inside_this_network_is_not_read(monkeypatch):
     assert not any('//in.' in url for url in fetched)
     assert crawler.leads_inside('https://t.example', 'https://in.t.example/')
     assert not crawler.leads_inside('https://home.example', 'https://in.home.example/')  # a private site may
+    monkeypatch.setattr(crawler, 'is_public', lambda url: True)
+    assert crawler.leads_inside('https://home.example', 'https://in.home.example/')  # not one with a public address too
