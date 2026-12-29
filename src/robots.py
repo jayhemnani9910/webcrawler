@@ -64,7 +64,7 @@ class Rules:
     def _group(self, user_agent):
         """The group naming this agent most closely, else the one for *."""
         token = user_agent.split('/')[0].lower()
-        named = [a for a in self._groups if a and a != '*' and a.split('/')[0] in token]
+        named = [a for a in self._groups if a != '*' and a.split('/')[0] and a.split('/')[0] in token]
         return self._groups.get(max(named, key=len) if named else '*')
 
     def crawl_delay(self, user_agent):

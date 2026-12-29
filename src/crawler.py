@@ -22,7 +22,7 @@ except Exception:
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, get as http_get
+from .http_client import FINAL_URL, get as http_get, get_file
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -38,24 +38,26 @@ LOGIN_PATH = re.compile(r'/(wp-)?(log|sign)[-_]?(in|up)(?=[./]|$)', re.I)
 # for days. The next cycle goes on with the pages checked longest ago.
 MAX_SITE_SECONDS = 1800
 
+# How much of a robots.txt is read; RFC 9309 asks for at least 500 KB.
+MAX_ROBOTS_BYTES = 1_000_000
+
 
 def fetch_robots(root_url, user_agent=USER_AGENT):
     """robots.txt text; '' when there are no rules; None when it could not be
     fetched at all (network error), so a caller can keep the rules it has."""
     try:
-        r = requests.get(urljoin(root_url, '/robots.txt'), timeout=10, headers={'User-Agent': user_agent})
+        status, body = get_file(urljoin(root_url, '/robots.txt'), user_agent, MAX_ROBOTS_BYTES)
         # Same rules as RobotFileParser.read(): 401/403 mean stay out, any other
         # failure means no rules. An error page's body is not a robots.txt.
-        if r.status_code in (401, 403):
+        if status in (401, 403):
             return 'User-agent: *\nDisallow: /'
-        if r.status_code == 429 or r.status_code >= 500:
+        if status in (0, 429) or status >= 500:
             # The server is busy or broken, not saying "no rules". Returning ''
             # here made a crawl overwrite the saved rules with allow-all.
             return None
-        if r.status_code != 200:
+        if status != 200:
             return ''
-        r.encoding = 'utf-8'  # always, says RFC 9309; without a charset it was read as Latin-1
-        return r.text
+        return body.decode('utf-8-sig', 'replace')  # always UTF-8, says RFC 9309
     except Exception:
         return None
 
@@ -73,7 +75,7 @@ def robots_crawl_delay(parser, user_agent):
 # sitemaps, and every URL found is crawled again every cycle.
 MAX_SITEMAPS = 20
 MAX_SITEMAP_URLS = 500
-# How much of a gzipped sitemap is unpacked: a small file can unpack to gigabytes.
+# How much of a sitemap is read, after unpacking.
 MAX_SITEMAP_BYTES = 10_000_000
 
 
@@ -87,7 +89,7 @@ def parse_sitemap_urls(root_url, robots_txt=''):
     root_netloc = urlparse(root_url).netloc
     queue = []
     for line in (robots_txt or '').splitlines():
-        name, _, value = line.partition(':')
+        name, _, value = line.partition(' #')[0].partition(':')
         try:
             if name.strip().lower() == 'sitemap' and utils.is_same_site(urlparse(value.strip()).netloc, root_netloc):
                 queue.append(value.strip())
@@ -102,10 +104,9 @@ def parse_sitemap_urls(root_url, robots_txt=''):
             continue
         seen.add(url)
         try:
-            r = requests.get(url, timeout=10, headers={'User-Agent': USER_AGENT})
-            if r.status_code != 200:
+            status, content = get_file(url, USER_AGENT, MAX_SITEMAP_BYTES)
+            if status != 200:
                 continue
-            content = r.content
             if content[:2] == b'\x1f\x8b':  # sitemap.xml.gz, sent as a file
                 content = zlib.decompressobj(31).decompress(content, MAX_SITEMAP_BYTES)
             soup = BeautifulSoup(content, 'xml')
@@ -129,6 +130,17 @@ def parse_sitemap_urls(root_url, robots_txt=''):
                     logger.warning('Sitemaps list more than %s pages; the rest are skipped', MAX_SITEMAP_URLS)
                     break
     return found
+
+def pages_to_watch(root, urls):
+    """The URLs found on a site, always in the same order, the root and its scheme first:
+    of two addresses for one page (http and https) the first is kept. On an https:// site
+    its own http:// links, from an old sitemap say, become https://."""
+    scheme, host = urlparse(root).scheme, urlparse(root).netloc.removeprefix('www.')
+    for u in sorted(urls, key=lambda u: (u != root, not u.startswith(scheme + ':'), u)):
+        if root.startswith('https://') and u.startswith('http://') and urlparse(u).netloc.removeprefix('www.') == host:
+            u = 'https' + u[4:]
+        yield u
+
 
 def homepage_links(root, resp_headers, html):
     """Links on a site's homepage. They start from where it redirected to, unless
@@ -353,9 +365,7 @@ class SiteWatcher:
                     'answer %s' % status if status else 'no answer'))
         except Exception as e:
             logger.exception('Error fetching homepage %s: %s', root, e)
-        for u in candidates:
-            if root.startswith('https://') and u.startswith('http://' + urlparse(root).netloc + '/'):
-                u = 'https' + u[4:]  # an old sitemap; plain http may not answer at all
+        for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
             db.upsert_page(site_id, u, norm)
         return site_id
@@ -440,9 +450,7 @@ class SiteWatcher:
         if not self._settings_now(site_row):
             return counts
         found = set()
-        for u in candidates:
-            if root.startswith('https://') and u.startswith('http://' + urlparse(root).netloc + '/'):
-                u = 'https' + u[4:]  # an old sitemap; plain http may not answer at all
+        for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
             found.add(db.upsert_page(site_id, u, norm))
         # archive pending or previously archived pages
@@ -515,6 +523,8 @@ class SiteWatcher:
                     self._maybe_sleep(site_id, crawl_delay)
                     status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
                     self._last_request_time[site_id] = time.time()
+                    if not self._settings_now(site_row):
+                        break  # removed meanwhile; its ids may be another site's by now
                 if status == 200:
                     validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
                 content_type = (resp_headers.get('content-type') or '').lower()
@@ -579,7 +589,7 @@ class SiteWatcher:
                 continue
             now = self._settings_now(site_row)
             if not now:
-                break  # removed while this page was fetched; its id may be another site's by now
+                break
             if now != self._settings(site_row):
                 # Edited since: an ETag saved now would hide the new settings behind a 304.
                 validators = (None, None)
@@ -684,10 +694,10 @@ class SiteWatcher:
                 if status in ('error', 'blocked'):
                     # No page was read: keep last_crawled at the last crawl that read
                     # something, so it does not claim a check that never happened.
-                    cur.execute("UPDATE Sites SET status=? WHERE id=?", (status, s['id']))
+                    cur.execute("UPDATE Sites SET status=? WHERE id=? AND root_url=?", (status, s['id'], s['root_url']))
                 else:
-                    cur.execute("UPDATE Sites SET last_crawled=?, status=? WHERE id=?",
-                                (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), status, s['id']))
+                    cur.execute("UPDATE Sites SET last_crawled=?, status=? WHERE id=? AND root_url=?",
+                                (datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), status, s['id'], s['root_url']))
                 conn.commit()
             except Exception:
                 # Without this the only trace of a failed crawl is status='error'
@@ -699,7 +709,7 @@ class SiteWatcher:
                 if self._current_page:
                     # Counts as checked, or the page that broke the crawl comes first next time too.
                     db.set_page_status(self._current_page, 'failed (error, see the log)')
-                cur.execute("UPDATE Sites SET status='error' WHERE id=?", (s['id'],))
+                cur.execute("UPDATE Sites SET status='error' WHERE id=? AND root_url=?", (s['id'], s['root_url']))
                 conn.commit()
         conn.close()
 

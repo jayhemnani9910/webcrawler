@@ -3,16 +3,16 @@ import gzip
 from src import crawler
 
 
-class _Resp:
-    def __init__(self, status, body):
-        self.status_code = status
-        self.content = body if isinstance(body, bytes) else body.encode()
-
-
 def _serve(monkeypatch, files):
-    def fake_get(url, timeout=None, headers=None):
-        return _Resp(200, files[url]) if url in files else _Resp(404, '')
-    monkeypatch.setattr(crawler.requests, 'get', fake_get)
+    """files: url -> body. Returns the list of URLs that get asked for."""
+    fetched = []
+
+    def fake_get_file(url, user_agent, limit):
+        fetched.append(url)
+        body = files.get(url, '')
+        return 200 if url in files else 404, body if isinstance(body, bytes) else body.encode()
+    monkeypatch.setattr(crawler, 'get_file', fake_get_file)
+    return fetched
 
 
 NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
@@ -42,11 +42,7 @@ def test_sitemap_caps(monkeypatch):
     for i in range(100):
         files['%s/s%d.xml' % (root, i)] = '<urlset %s>%s</urlset>' % (
             NS, ''.join('<url><loc>%s/p%d-%d</loc></url>' % (root, i, j) for j in range(40)))
-    fetched = []
-    def fake_get(url, timeout=None, headers=None):
-        fetched.append(url)
-        return _Resp(200, files[url]) if url in files else _Resp(404, '')
-    monkeypatch.setattr(crawler.requests, 'get', fake_get)
+    fetched = _serve(monkeypatch, files)
     urls = crawler.parse_sitemap_urls(root)
     assert len(urls) == crawler.MAX_SITEMAP_URLS
     assert len(fetched) <= crawler.MAX_SITEMAPS
@@ -76,9 +72,10 @@ def test_gzipped_sitemap_is_unpacked_up_to_a_cap(monkeypatch):
 def test_sitemaps_named_in_robots_txt_are_read(monkeypatch):
     root = 'https://robots.example'
     _serve(monkeypatch, {root + '/maps/pages.xml': '<urlset><url><loc>%s/a</loc></url></urlset>' % root,
+                         root + '/more.xml': '<urlset><url><loc>%s/c</loc></url></urlset>' % root,
                          'https://other.example/s.xml': '<urlset><url><loc>%s/b</loc></url></urlset>' % root})
-    robots = 'User-agent: *\nsitemap: %s/maps/pages.xml\nSitemap: https://other.example/s.xml\nSitemap: http://[bad' % root
-    assert crawler.parse_sitemap_urls(root, robots) == [root + '/a']
+    robots = 'User-agent: *\nsitemap: %s/maps/pages.xml\nSitemap: https://other.example/s.xml\nSitemap: http://[bad\nSitemap: %s/more.xml # the rest' % (root, root)
+    assert crawler.parse_sitemap_urls(root, robots) == [root + '/a', root + '/c']
 
 
 def test_pictures_in_a_sitemap_are_not_pages(monkeypatch):
@@ -87,3 +84,13 @@ def test_pictures_in_a_sitemap_are_not_pages(monkeypatch):
                          '<urlset %s xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"><url><loc>%s/a</loc>'
                          '<image:image><image:loc>%s/a.jpg</image:loc></image:image></url></urlset>' % (NS, root, root)})
     assert crawler.parse_sitemap_urls(root) == [root + '/a']
+
+
+def test_which_address_of_a_page_is_kept():
+    root = 'http://t.example'
+    urls = {'https://t.example/', root, root + '/a', 'https://t.example/a'}
+    assert list(crawler.pages_to_watch(root, urls)) == [root, root + '/a', 'https://t.example/', 'https://t.example/a']
+    root = 'https://www.t.example'
+    assert list(crawler.pages_to_watch(root, set())) == []
+    assert set(crawler.pages_to_watch(root, {root, 'http://t.example/a', 'http://other.t.example/b'})) == {
+        root, 'https://t.example/a', 'http://other.t.example/b'}

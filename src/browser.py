@@ -67,6 +67,14 @@ class Browser:
             self._private[host] = is_private(url)
         return self._private[host]
 
+    def _strayed(self, url, page):
+        """True when a public page led into this network. The route in get() does not
+        see the later hops of a redirect."""
+        if self._is_private(url) or not self._is_private(page.url):
+            return False
+        logger.warning('%s redirected to the private address %s, not read', url, page.url)
+        return True
+
     def get(self, url):
         """(status, response headers, html once its scripts have run). Status 0
         when the page did not load; the html is empty when it is not a web page."""
@@ -84,6 +92,8 @@ class Browser:
             r = page.goto(url, wait_until='load', timeout=PAGE_TIMEOUT_MS)
             if r is None:
                 return 0, {}, ''
+            if self._strayed(url, page):
+                return 0, {}, ''
             try:
                 page.wait_for_load_state('networkidle', timeout=SETTLE_TIMEOUT_MS)
             except TimeoutError:
@@ -96,10 +106,7 @@ class Browser:
                 html = r.text()
             else:
                 html = page.wait_for_function('() => document.documentElement.outerHTML', timeout=READ_TIMEOUT_MS).json_value()
-            # The route above does not see the later hops of a redirect. Asked last,
-            # because a script can also move the page after it has loaded.
-            if not self._is_private(url) and self._is_private(page.url):
-                logger.warning('%s redirected to the private address %s, not read', url, page.url)
+            if self._strayed(url, page):  # again: a script can move a page once it has loaded
                 return 0, {}, ''
             if len(html) > MAX_BODY_BYTES:
                 logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)

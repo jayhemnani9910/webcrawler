@@ -88,6 +88,23 @@ def _retry_wait(r, attempt: int) -> float:
     return min(wait, 60.0)
 
 
+def get_file(url: str, user_agent: str, limit: int) -> Tuple[int, bytes]:
+    """(status, body) of a robots.txt or sitemap, the body cut off at limit bytes
+    unpacked: a small gzipped answer can unpack to gigabytes. Raises on no answer;
+    status 0 when a public site redirected into this network."""
+    with requests.get(url, headers={'User-Agent': user_agent}, timeout=10, stream=True) as r:
+        if _leads_inside(r):
+            logger.warning('GET %s redirected to the private address %s, not read', url, r.url)
+            return 0, b''
+        body = bytearray()
+        started = time.monotonic()
+        for chunk in r.iter_content(1024):
+            body += chunk
+            if len(body) > limit or time.monotonic() - started > MAX_BODY_SECONDS:
+                break
+        return r.status_code, bytes(body[:limit])
+
+
 def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_modified: Optional[str]=None, retries: int=3, timeout: int=15) -> Tuple[int, dict, str]:
     """Perform GET with optional conditional headers and retries. Returns (status_code, resp_headers, text_or_empty).
 

@@ -139,3 +139,14 @@ def test_a_body_that_never_ends_is_given_up(monkeypatch):
 def test_byte_order_marks_and_metas_in_comments(monkeypatch, body, content_type, text):
     _serve(monkeypatch, [_resp(200, body, content_type)])
     assert http_client.get('https://h.example/')[2] == text
+
+
+def test_a_robots_txt_or_sitemap_is_cut_off_at_its_limit(monkeypatch):
+    _serve(monkeypatch, [_resp(200, b'x' * 10_000, 'application/gzip'), _resp(404, b'no')])
+    assert http_client.get_file('https://h.example/s.xml', 'ua', 1500) == (200, b'x' * 1500)
+    assert http_client.get_file('https://h.example/s.xml', 'ua', 1500) == (404, b'no')
+    inside = _resp(200, b'secret')
+    inside.history, inside.url = [_resp(302)], 'http://10.0.0.1/'
+    _serve(monkeypatch, [inside])
+    monkeypatch.setattr(http_client, 'is_private', lambda url: '10.0.0.1' in url)
+    assert http_client.get_file('https://h.example/s.xml', 'ua', 1500) == (0, b'')

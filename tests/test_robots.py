@@ -40,3 +40,7 @@ def test_groups():
 def test_a_hostile_pattern_is_quick():
     rules = Rules('User-agent: *\nDisallow: /' + '*a' * 2000 + 'b$')
     assert rules.can_fetch('x', 'https://r.example/' + 'a' * 5000)
+
+
+def test_a_group_without_a_name_is_nobodys():
+    assert Rules('User-agent: /bot\nDisallow: /\n\nUser-agent: *\nDisallow: /x').can_fetch('Bot', 'https://r.example/')
