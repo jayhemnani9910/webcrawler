@@ -1843,3 +1843,24 @@ def test_a_wider_selector_gets_no_advice_to_watch_both(web):
     assert sw.notes == ['it was already watched with the selector #price; that is now #price, #stock']
     sw.add_site('https://sel.example/a', only_page=True, css_selector='.old')
     assert sw.notes[0].endswith('To watch both, use "#price, #stock, .old"')
+
+
+def test_a_forum_from_an_old_database_is_read_once_per_page(web):
+    root = 'https://forum.example'
+    topic = root + '/viewtopic.php?t=1'
+    web[root] = (200, _html('Home'))
+    sw = crawler.SiteWatcher()
+    site_id = sw.add_site(root)
+    # Older versions stored each link with a new session id as a page of its own.
+    for n in range(4):
+        url = topic + '&sid=%032x' % n
+        web[url] = (200, _html('Old'))
+        page_id = db.upsert_page(site_id, url, url)
+        with db.writing() as conn:
+            db._insert_version(conn.cursor(), site_id, page_id, '2026-12-01T00:00:00', 'Old', utils.hash_text('Old'), [])
+    for url in [*web, topic]:
+        web[url] = (200, _html('New'))
+    web[root] = (200, _html('Home').replace('</body>', '<a href="%s&sid=%032x">t</a></body>' % (topic, 99)))
+    for _ in range(2):
+        sw.run_cycle()
+    assert len(_all('SELECT 1 FROM Changes')) == 1

@@ -82,7 +82,7 @@ With `--browser`, or "Load pages with: a headless browser" on the edit page, a s
 - That a site moved. Its known pages are followed to a new domain, but new pages there are not found: add the new address. If `http://` stops answering without a redirect to `https://`, the site has to be removed and added again.
 - Clocks, counters, random boxes and, with `--browser`, popups that open after a while are changes like any other, until an ignore pattern or a CSS selector leaves them out. Patterns are not tried on lines over 2,000 characters.
 - That two addresses are one page (`/` and `/index.html`, `/x` and `/x/` with `--only-page`, or an old address that redirects to a page found only later). Each is watched, so a change is reported for both.
-- After an upgrade from a version before signed records, the first change of a page can list extra lines: older versions misread `£`, `é` and the like on some pages. If nothing else differs, the new text is stored and nothing is reported. Only a `…` on a page in an old character set is reported once: it was not stored at all before.
+- After an upgrade from a version before signed records, the first change of a page can list extra lines: older versions misread `£`, `é` and the like on some pages. If nothing else differs, the new text is stored and nothing is reported. Two cases are reported once per page: a `…` on a page in an old character set, which was not stored at all before, and pages in another old character set than the West European one (Polish, Czech, Turkish, Russian and the like) that name it only in the HTML.
 
 ## Web UI and API
 

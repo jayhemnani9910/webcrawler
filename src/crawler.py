@@ -872,13 +872,18 @@ class SiteWatcher:
 
     @staticmethod
     def _without_twins(rows, root):
-        """rows without the second of a page that an old database holds as http:// and
-        as https://. Both were read, and every change was reported twice."""
+        """rows without the second of a page that an old database holds twice: as http://
+        and https://, or, in a phpBB forum, once for every session id. All were read, and
+        every change was reported as many times."""
         def rank(row):
             return bool(db.latest_page_version(row['id'])), row['url'].partition(':')[0] == urlparse(root).scheme, -row['id']
         best, twins = {}, set()
         for row in rows:
-            key = row['normalized_url'].partition('://')[2]
+            try:
+                key = utils.normalize_url(row['url'], urlparse(root).netloc)
+            except ValueError:
+                key = row['normalized_url']
+            key = key.partition('://')[2]
             other = best.setdefault(key, row)
             if other is not row:
                 best[key], worse = (row, other) if rank(row) > rank(other) else (other, row)
