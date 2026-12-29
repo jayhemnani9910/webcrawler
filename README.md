@@ -111,7 +111,7 @@ A public site cannot send the crawler into your own network. With `--browser`, a
 
 `systemd/` has a service and a timer that fires every 2 hours. `sudo ./install_service.sh` installs both, creates a `website-watcher` user and keeps data in `/var/lib/website-watcher`. That user must be able to read the checkout, so put it somewhere like `/opt/webcrawler`; a `.venv` in it is used when there is one. `CRON.md` has a crontab line if you'd rather use cron.
 
-`scripts/backup_db.sh` writes a gzipped SQL dump of the database to `backups/`. Keep a copy of the `keys/` folder too, in a safe place: without it `verify` fails for everything in a restored database.
+`scripts/backup_db.sh` writes a gzipped SQL dump of the database to `backups/`. It needs the `sqlite3` command (`sudo apt install sqlite3` on Debian and Ubuntu). Keep a copy of the `keys/` folder too, in a safe place: without it `verify` fails for everything in a restored database.
 
 To restore, first put `keys/` back. The database file must not exist yet, and any command of the tool creates an empty one, so do this before running one. With `WPS_DB_PATH` set, write that path instead of `watcher.db`:
 
