@@ -12,6 +12,7 @@ services:
       # Loopback: the UI has no login, and anyone who reaches it can edit sites.
       # Put a reverse proxy with a password in front to open it up.
       - "127.0.0.1:1212:1212"
+    init: true
     restart: unless-stopped
 
   crawler:

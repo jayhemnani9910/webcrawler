@@ -2,6 +2,8 @@
 x-watcher: &watcher
   build: .
   image: webcrawler-watcher
+  # Without it Python ignores the stop signal, and is killed ten seconds later.
+  init: true
   volumes:
     # This used to bind-mount ./watcher.db read-write, handing the container
     # write access to the only copy of the real data. watcher.db is gitignored
@@ -33,7 +35,6 @@ services:
     environment:
       <<: *env
       WPS_LOG_DIR: /var/lib/website-watcher/logs/crawler
-    init: true
     restart: unless-stopped
   archivebox:
     image: archivebox/archivebox:latest
