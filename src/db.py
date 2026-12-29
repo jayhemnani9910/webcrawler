@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 from datetime import datetime, timezone
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse
 
 from . import utils
 
@@ -432,7 +432,7 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
                 typed = cur.execute("SELECT url FROM Pages WHERE site_id=? AND typed", (site_id,)).fetchall()
                 cur.execute("DELETE FROM Pages WHERE site_id=?", (site_id,))
                 for page in typed:
-                    path = urlunparse(('', '', *urlparse(page['url'])[2:])).removeprefix('/')
+                    path = page['url'].partition('//' + urlparse(page['url']).netloc)[2].removeprefix('/')
                     if path:
                         url = normalized_root + '/' + path
                         cur.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status, typed) VALUES (?, ?, ?, 'pending', 1)",

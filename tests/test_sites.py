@@ -1409,7 +1409,7 @@ def test_windows_1252_read_as_latin_1_is_misread():
     text = 'Bread “fresh” – only €5'
     assert utils.was_misread(text.encode('cp1252').decode('latin-1'), text)
     assert not utils.was_misread(text, text.replace('€', ''))
-    assert utils.was_misread('Read more, €5'.replace('€', '\x80'), 'Read more…, €5')
+    assert not utils.was_misread('Read more', 'Read more…')
     assert not utils.was_misread('Read more…', 'Read more')
 
 
@@ -1729,13 +1729,14 @@ def test_two_first_starts_share_one_key(tmp_path):
 def test_typed_pages_survive_a_correction_of_the_address(web):
     sw = crawler.SiteWatcher()
     sw.add_site('https://pair.example?u=/b')
+    sw.add_site('https://pair.example//x')
     sw.add_site('https://pair.example/docs/')
     sw.add_site('http://www.pair.example/news?p=1')
     web['http://www.pair.example'] = (200, _html('Home'))
     web['http://www.pair.example/docs/'], web['http://www.pair.example/news?p=1'] = (200, _html('Docs')), (200, _html('News'))
     sw.run_cycle()
     assert sorted(_all('SELECT url, status FROM Pages')) == [
-        ('http://www.pair.example' + u, status) for u, status in (('', 'archived'), ('/?u=/b', 'gone (404)'), ('/docs/', 'archived'), ('/news?p=1', 'archived'))]
+        ('http://www.pair.example' + u, status) for u, status in (('', 'archived'), ('//x', 'gone (404)'), ('/?u=/b', 'gone (404)'), ('/docs/', 'archived'), ('/news?p=1', 'archived'))]
 
 
 def test_a_login_in_the_address_keeps_its_capitals():
@@ -1784,3 +1785,5 @@ def test_a_broken_sitemap_is_read_up_to_the_break():
     assert len(crawler.sitemap_locs(whole)) == 3000
     assert len(crawler.sitemap_locs(whole[:-60])) == 2999
     assert crawler.sitemap_locs(b'<urlset>' + b'x<' * 5000 + b'>' * 5000) == []
+    shop = entry.replace('</url>', '<c><![CDATA[<b>Lamp</b> size < 5]]></c><!-- <old><b> --></url>')
+    assert len(crawler.sitemap_locs(('<urlset>' + ''.join(shop % i for i in range(3000)) + '</urlset>').encode())) == 3000

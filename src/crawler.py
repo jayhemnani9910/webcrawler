@@ -82,7 +82,8 @@ def sitemap_locs(content):
     took up most of the 500 pages. Read piece by piece: as a whole tree, 400 KB of
     namespaces filled 3 GB of memory."""
     found = []
-    if sum(1 for _ in re.finditer(b'<[^<>]*(?=<)', content)) > 1000:
+    unclosed = rb'<!\[CDATA\[(?:.*?\]\]>|.*)|<!--(?:.*?-->|.*)|(<)[^<>]*(?=<)'
+    if sum(1 for m in re.finditer(unclosed, content.replace(b'\0', b''), re.DOTALL) if m[1]) > 1000:
         return found  # tags that never close, not xml: 240 KB of "x<" took 5 s, 5 MB for ever
     for _, tag in etree.iterparse(io.BytesIO(content.strip()), events=('end',), recover=True, resolve_entities=False, no_network=True):
         parent = tag.getparent()
