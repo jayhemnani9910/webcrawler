@@ -147,13 +147,16 @@ def verify_bytes(data: bytes, sig_hex: str) -> bool:
             vk.verify(data, bytes.fromhex(sig_hex))
             return True
         except Exception:
-            return False
-    else:
-        import hmac
-        import hashlib
-        key = kp
-        expected = hmac.new(key, data, hashlib.sha256).hexdigest()
-        try:
-            return hmac.compare_digest(expected, sig_hex)
-        except Exception:
-            return False
+            # Signed before PyNaCl was installed? Then the fallback key made it.
+            hmac_path = KEY_DIR / 'fallback_hmac.key'
+            if not hmac_path.exists():
+                return False
+            kp = hmac_path.read_bytes()
+    import hmac
+    import hashlib
+    key = kp
+    expected = hmac.new(key, data, hashlib.sha256).hexdigest()
+    try:
+        return hmac.compare_digest(expected, sig_hex)
+    except Exception:
+        return False

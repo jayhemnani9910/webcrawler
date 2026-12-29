@@ -41,6 +41,9 @@ def check_version(row, url, prev_row, allow_unsigned=False):
         if row['content_hash_chain'] != root and (row['content_hash_chain'] or row['signature']):
             problems.append('chain hash does not match the previous version')
         signed_text = row['content_text'] or ''
+        if signed_text.startswith('{"archived_at":') and '"content_hash":' in signed_text:
+            # A signed record moved into the text column would pass with its own signature.
+            problems.append('text is a signed record, not a page')
     if not row['signature']:
         if not allow_unsigned:
             problems.append('not signed')
@@ -55,21 +58,25 @@ def verify_all(site_id=None, allow_unsigned=False):
     failures is a list of (version_id, url, [problems])."""
     counts = {'checked': 0, 'unsigned': 0, 'text_only': 0}
     failures = []
-    conn = db.get_conn()
-    where, params = (' WHERE pv.site_id=?', (site_id,)) if site_id is not None else ('', ())
-    prev_row = None
-    for row in conn.execute('SELECT pv.*, p.url FROM PageVersions pv LEFT JOIN Pages p ON p.id=pv.page_id'
-                            + where + ' ORDER BY pv.page_id, pv.id', params):
-        if prev_row and prev_row['page_id'] != row['page_id']:
-            prev_row = None
-        problems, signed = check_version(row, row['url'], prev_row, allow_unsigned)
-        counts['checked'] += 1
-        if not signed:
-            counts['unsigned'] += 1
-        elif not row['envelope']:
-            counts['text_only'] += 1
-        if problems:
-            failures.append((row['id'], row['url'], problems))
-        prev_row = row
-    conn.close()
-    return counts, failures
+    where, params = (' AND pv.site_id=?', (site_id,)) if site_id is not None else ('', ())
+    prev = {}  # page_id -> what the page's next version is checked against
+    last_id = 0
+    while True:
+        # In batches: one long read locked out a crawl that wanted to store something.
+        conn = db.get_conn()
+        rows = conn.execute('SELECT pv.*, p.url FROM PageVersions pv LEFT JOIN Pages p ON p.id=pv.page_id'
+                            ' WHERE pv.id>?' + where + ' ORDER BY pv.id LIMIT 500', (last_id, *params)).fetchall()
+        conn.close()
+        if not rows:
+            return counts, failures
+        last_id = rows[-1]['id']
+        for row in rows:
+            problems, signed = check_version(row, row['url'], prev.get(row['page_id']), allow_unsigned)
+            counts['checked'] += 1
+            if not signed:
+                counts['unsigned'] += 1
+            elif not row['envelope']:
+                counts['text_only'] += 1
+            if problems:
+                failures.append((row['id'], row['url'], problems))
+            prev[row['page_id']] = {k: row[k] for k in ('content_hash', 'content_hash_chain', 'envelope')}

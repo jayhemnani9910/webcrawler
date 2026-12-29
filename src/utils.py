@@ -155,15 +155,27 @@ def hash_text(text: str) -> str:
     h.update(text)
     return h.hexdigest()
 
+def link_base(soup, url: str) -> str:
+    """The address relative links on a page start from: its <base href>, or url."""
+    tag = soup.find('base', href=True)
+    try:
+        return urljoin(url, tag['href']) if tag else url
+    except ValueError:
+        return url
+
+
 def extract_image_urls(html: str, base_url: str) -> list:
     soup = BeautifulSoup(html, 'lxml')
+    base_url = link_base(soup, base_url)
     imgs = []
     for img in soup.find_all('img'):
         src = img.get('src')
         if not src:
             continue
-        full = urljoin(base_url, src)
-        imgs.append(full)
+        try:
+            imgs.append(urljoin(base_url, src))
+        except ValueError:
+            continue  # "http://[x": it used to end the crawl of the whole site
     # dedupe
     return list(dict.fromkeys(imgs))
 

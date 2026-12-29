@@ -63,3 +63,6 @@ def test_text_mode_and_browser_are_kept_unless_sent():
     assert (_row(site_id)['whole_page'], _row(site_id)['use_browser'], etag()) == (1, 0, '"v1"')
     client.post('/site/%d/edit' % site_id, data={'active': 'on', 'whole_page': '0', 'use_browser': '1'})
     assert (_row(site_id)['whole_page'], _row(site_id)['use_browser'], etag()) == (0, 1, None)
+    db.mark_page_archived(page_id, '2026-01-01T00:00:00', ('"v1"', None))
+    client.post('/site/%d/edit' % site_id, data={'active': 'on', 'ignore_patterns': 'Price.*'})
+    assert etag() is None  # a change the old patterns hid would stay hidden

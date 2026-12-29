@@ -1,3 +1,4 @@
+import codecs
 import ipaddress
 import math
 import requests
@@ -7,6 +8,8 @@ import logging
 from typing import Optional, Tuple
 from urllib.parse import urlparse
 
+from bs4.dammit import EncodingDetector
+
 logger = logging.getLogger(__name__)
 
 # Bodies larger than this are not read. A page that size is almost always a
@@ -14,10 +17,33 @@ logger = logging.getLogger(__name__)
 MAX_BODY_BYTES = 5_000_000
 # Statuses worth another try: rate limited, or a gateway that may recover.
 RETRY_STATUSES = (429, 502, 503, 504)
+# Added to the response headers: the address that answered, after redirects.
+FINAL_URL = 'x-final-url'
 
 
 def _is_text_type(content_type: str) -> bool:
     return not content_type or 'html' in content_type or 'xml' in content_type or content_type.startswith('text/')
+
+
+def _sniff_encoding(body: bytes, is_html: bool) -> Optional[str]:
+    """The encoding of a body whose Content-Type names none; None when unclear.
+
+    Guessing from the letters alone stored "Café" as "CafÃ©", and one more line on
+    the page could flip the guess and show up as a change."""
+    declared = EncodingDetector.find_declared_encoding(body, is_html=is_html)
+    if declared:
+        # As browsers do: Latin-1 means windows-1252, and a page whose <meta> can
+        # be read byte by byte is not UTF-16.
+        declared = {'iso-8859-1': 'cp1252', 'latin-1': 'cp1252', 'utf-16': 'utf-8', 'utf-16le': 'utf-8'}.get(declared, declared)
+        try:
+            return codecs.lookup(declared).name
+        except LookupError:
+            pass
+    try:
+        body.decode('utf-8')
+        return 'utf-8'
+    except UnicodeDecodeError:
+        return None
 
 
 def is_private(url: str) -> bool:
@@ -90,7 +116,8 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
                     # requests falls back to ISO-8859-1 for any text/* response whose
                     # Content-Type declares no charset, so a UTF-8 page comes back as
                     # mojibake. Sniff the body instead when the server did not say.
-                    r.encoding = r.apparent_encoding or r.encoding
+                    r.encoding = _sniff_encoding(r._content, 'html' in content_type) or r.apparent_encoding or r.encoding
+                r.headers[FINAL_URL] = r.url
                 return r.status_code, r.headers, r.text
         except Exception as e:
             last_exc = e

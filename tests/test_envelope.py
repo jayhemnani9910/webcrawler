@@ -152,3 +152,35 @@ def test_verify_can_look_at_one_site_only(page):
     _sql('UPDATE PageVersions SET content_text=? WHERE id=?', 'edited', v1['id'])
     other = db.add_site('https://w.example', 'https://w.example')
     assert envelope.verify_all(other)[1] == [] and len(envelope.verify_all(page[0])[1]) == 1
+
+
+def test_a_signed_record_passed_off_as_old_text_is_caught(page):
+    v1 = _store(page, 'one', '2026-01-01T00:00:00')
+    h = utils.hash_text(v1['envelope'])
+    _sql('UPDATE PageVersions SET content_text=envelope, envelope=NULL, content_hash=?, content_hash_chain=? WHERE id=?',
+         h, merkle.merkle_root([h.encode()]).hex(), v1['id'])
+    assert len(envelope.verify_all()[1]) == 1
+
+
+def test_versions_signed_before_pynacl_was_installed_pass(page, monkeypatch, tmp_path):
+    monkeypatch.setattr(crypto_asym, 'KEY_DIR', tmp_path / 'k')
+    monkeypatch.setattr(crypto_asym, 'SK_PATH', tmp_path / 'k' / 'sk')
+    monkeypatch.setattr(crypto_asym, 'VK_PATH', tmp_path / 'k' / 'vk')
+    monkeypatch.setattr(crypto_asym, '_HAS_LIBSODIUM', False)
+    v1 = _store(page, 'one', '2026-01-01T00:00:00')
+    monkeypatch.setattr(crypto_asym, '_HAS_LIBSODIUM', True)
+    _store(page, 'two', '2026-01-02T00:00:00', v1)
+    assert envelope.verify_all()[1] == []
+    _sql("UPDATE PageVersions SET signature=? WHERE id=?", 'ab' * 32, v1['id'])
+    assert len(envelope.verify_all()[1]) == 1
+
+
+def test_verify_reads_in_batches_across_pages(page):
+    """Two pages taking turns, over more than one batch of 500."""
+    site_id, first, url = page
+    other = db.upsert_page(site_id, url + 'b', url + 'b')
+    prev = {first: None, other: None}
+    for i in range(510):
+        p = (first, other)[i % 2]
+        prev[p] = _store((site_id, p, url if p == first else url + 'b'), 'text %d' % i, '2026-01-01T00:00:%02d' % (i % 60), prev[p])
+    assert envelope.verify_all() == ({'checked': 510, 'unsigned': 0, 'text_only': 0}, [])

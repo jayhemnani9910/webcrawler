@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 DB_PATH = Path(os.environ.get('WPS_DB_PATH') or Path(__file__).resolve().parents[1] / "watcher.db")
 
 def get_conn():
-    conn = sqlite3.connect(str(DB_PATH))
+    # Wait up to 30 s for another process to finish writing, not the default 5.
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
     # Per connection in SQLite; setting it only inside init_db left every other
     # connection with foreign keys and ON DELETE CASCADE off.

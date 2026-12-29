@@ -49,6 +49,11 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- A broken image address no longer stops the crawl of a whole site.
+- Pages that name their encoding only in a `<meta>` tag, or not at all, are read right; UTF-8 letters could turn into garbage and show up as a change.
+- A site removed or edited while it is being crawled: its pages no longer end up in the next site, and new settings are used at once.
+- One webhook call that is refused no longer blocks the ones behind it.
+- Links on a homepage that redirects, or that has a `<base>`, lead to the right pages.
 - `docker compose up` on a fresh clone no longer dies on `/app/logs`; keys, anchors and logs live on the data volume.
 - The prod compose stack starts: it named an image that does not exist and needed a password its example file did not mention.
 - A public site can no longer redirect the crawler to a private address.

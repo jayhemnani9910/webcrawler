@@ -7,7 +7,7 @@ playwright install chromium`), or an installed Google Chrome. Only sites with
 import logging
 from urllib.parse import urlparse
 
-from .http_client import MAX_BODY_BYTES, is_private
+from .http_client import FINAL_URL, MAX_BODY_BYTES, is_private
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ class Browser:
             if len(html) > MAX_BODY_BYTES:
                 logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)
                 return r.status, headers, ''
-            return r.status, headers, html
+            return r.status, {**headers, FINAL_URL: page.url}, html
         except Error as e:
             if 'Download is starting' in str(e):
                 return 200, {'content-type': 'application/octet-stream'}, ''

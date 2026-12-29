@@ -22,7 +22,7 @@ except Exception:
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import get as http_get
+from .http_client import FINAL_URL, get as http_get
 from . import browser, crypto_asym, envelope
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -126,6 +126,7 @@ def parse_sitemap_urls(root_url, robots_txt=''):
 
 def extract_internal_links(html, base_url, root_netloc, limit=50):
     soup = BeautifulSoup(html, 'lxml')
+    base_url = utils.link_base(soup, base_url)
     links = set()
     for a in soup.find_all('a', href=True):
         href = a['href']
@@ -159,7 +160,8 @@ _webhook_down = False
 
 
 def _post_webhook(change):
-    """POST change as JSON to WPS_WEBHOOK_URL. True when it was accepted."""
+    """POST change as JSON to WPS_WEBHOOK_URL. True when it is done with, False
+    when it should be sent again, None when nothing can be sent right now."""
     url = os.environ['WPS_WEBHOOK_URL']
     # Only the host goes in the log: webhook URLs often carry a secret token.
     host = urlparse(url).hostname
@@ -168,9 +170,12 @@ def _post_webhook(change):
         if r.status_code < 400:
             return True
         logger.warning('Webhook %s answered %s for %s', host, r.status_code, change['page_url'])
+        # 400, 413 and 422 refuse this body, and will every time. Sent again and
+        # again it held up all the changes behind it.
+        return True if r.status_code in (400, 413, 422) else None if r.status_code == 429 else False
     except Exception as e:
         logger.warning('Webhook %s failed for %s: %s', host, change['page_url'], type(e).__name__)
-    return False
+    return None
 
 
 def notify_change(change):
@@ -183,16 +188,18 @@ def notify_change(change):
 
 
 def send_queued_webhooks():
-    """Deliver what the webhook missed, oldest first, until it fails again."""
+    """Deliver what the webhook missed, oldest first, until it does not answer."""
     global _webhook_down
     _webhook_down = False
     if not os.environ.get('WPS_WEBHOOK_URL'):
         return
     for row in db.queued_webhooks():
-        if not _post_webhook(json.loads(row['body'])):
+        done = _post_webhook(json.loads(row['body']))
+        if done is None:
             _webhook_down = True
             break
-        db.drop_queued_webhook(row['id'])
+        if done:
+            db.drop_queued_webhook(row['id'])
 
 
 def is_text_page(content_type):
@@ -296,7 +303,7 @@ class SiteWatcher:
             status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
             self._last_request_time[site_id] = time.time()
             if status == 200 and body:
-                links = extract_internal_links(body, root, urlparse(root).netloc, limit=30)
+                links = extract_internal_links(body, resp_headers.get(FINAL_URL) or root, urlparse(root).netloc, limit=30)
                 candidates.update(links)
         except Exception as e:
             logger.exception('Error fetching homepage %s: %s', root, e)
@@ -379,10 +386,12 @@ class SiteWatcher:
                     home = status, resp_headers, body = fetch(root)
                     self._last_request_time[site_id] = time.time()
                     if status == 200 and body:
-                        candidates.update(extract_internal_links(body, root, urlparse(root).netloc, limit=30))
+                        candidates.update(extract_internal_links(body, resp_headers.get(FINAL_URL) or root, urlparse(root).netloc, limit=30))
             except Exception:
                 logger.exception('Reading links from %s failed', root)
         # upsert pages
+        if not self._settings_now(site_row):
+            return counts
         found = set()
         for u in candidates:
             norm = utils.normalize_url(u, urlparse(root).netloc)
@@ -399,6 +408,10 @@ class SiteWatcher:
                 break
             page_id = row['id']
             url = row['url']
+            if not self._settings_now(site_row):
+                logger.info('Site id=%s was removed during its crawl', site_id)
+                break
+            self._current_page = page_id
             last_ver = db.latest_page_version(page_id)
             archive_entry = None
             # check robots for this specific url
@@ -434,6 +447,9 @@ class SiteWatcher:
                 except Exception as e:
                     logger.exception('get_archived_html failed for %s: %s', url, e)
                     html, archive_entry = '', {}
+                if html:
+                    # The live page's old ETag says nothing about this text.
+                    validators = (None, None)
             # if no archived HTML available, fall back to conditional live fetch (conservative)
             if not html:
                 # Conditional GET with the validators the server gave last time.
@@ -481,7 +497,9 @@ class SiteWatcher:
                             db.forget_page(page_id)
                     else:
                         counts['failed'] += 1
-                        db.set_page_status(page_id, 'failed (%s)' % (
+                        # A gone page stays gone through an outage, or it is reported gone again after it.
+                        gone = (row['status'] or '').startswith('gone')
+                        db.set_page_status(page_id, row['status'] if gone else 'failed (%s)' % (
                             'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
@@ -505,6 +523,12 @@ class SiteWatcher:
                 counts['unreadable'] += 1
                 db.set_page_status(page_id, 'no text in the watched part' if site_row['css_selector'] else 'no text')
                 continue
+            now = self._settings_now(site_row)
+            if not now:
+                break  # removed while this page was fetched; its id may be another site's by now
+            if now != self._settings(site_row):
+                # Edited since: an ETag saved now would hide the new settings behind a 304.
+                validators = (None, None)
             counts['fetched'] += 1
             h = utils.hash_text(text)
             images = utils.extract_image_urls(html, url)
@@ -585,8 +609,13 @@ class SiteWatcher:
     def _crawl_active_sites(self):
         conn = db.get_conn()
         cur = conn.cursor()
-        sites = cur.execute("SELECT * FROM Sites WHERE active=1").fetchall()
-        for s in sites:
+        ids = [r['id'] for r in cur.execute("SELECT id FROM Sites WHERE active=1").fetchall()]
+        for site_id in ids:
+            # Read when its turn comes: it may have been edited or removed by then.
+            s = cur.execute("SELECT * FROM Sites WHERE id=? AND active=1", (site_id,)).fetchone()
+            if not s:
+                continue
+            self._current_page = None
             try:
                 counts = self.crawl_site(s)
                 status = crawl_status(counts)
@@ -607,9 +636,25 @@ class SiteWatcher:
                 # pages and last_crawled=never.
                 logger.exception('crawl_site failed for site id=%s root=%s',
                                  s['id'], s['root_url'])
+                if self._current_page:
+                    # Counts as checked, or the page that broke the crawl comes first next time too.
+                    db.set_page_status(self._current_page, 'failed (error, see the log)')
                 cur.execute("UPDATE Sites SET status='error' WHERE id=?", (s['id'],))
                 conn.commit()
         conn.close()
+
+    @staticmethod
+    def _settings(row):
+        """What decides how a site's pages are read and compared."""
+        return tuple(row[k] for k in ('css_selector', 'whole_page', 'use_browser', 'ignore_patterns'))
+
+    def _settings_now(self, site_row):
+        """The settings as saved now, or None when the site is no longer there. Ids
+        are used again, so another site can have this one's."""
+        conn = db.get_conn()
+        row = conn.execute('SELECT * FROM Sites WHERE id=? AND root_url=?', (site_row['id'], site_row['root_url'])).fetchone()
+        conn.close()
+        return self._settings(row) if row else None
 
     @staticmethod
     def _allowed(parser, user_agent, url):
@@ -627,6 +672,7 @@ class SiteWatcher:
         if not last:
             return
         elapsed = time.time() - last
-        wait = crawl_delay - elapsed
+        # Never longer than the delay, also when the clock was set back.
+        wait = min(crawl_delay - elapsed, crawl_delay)
         if wait and wait > 0:
             time.sleep(wait)

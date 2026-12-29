@@ -345,3 +345,133 @@ def test_adding_a_selector_to_a_watched_site_forgets_old_etags(web):
     db.mark_page_archived(page_id, '2026-01-01T00:00:00', ('"v1"', None))
     assert sw.add_site('https://again.example/a', only_page=True, css_selector='#x') == site_id
     assert _all('SELECT etag FROM Pages') == [(None,)]
+
+
+def _sites_crawl(url):
+    crawler.SiteWatcher().add_site(url)
+    crawler.SiteWatcher().run_cycle()
+
+
+def test_a_broken_image_address_does_not_stop_the_site(web):
+    root = 'https://img.example'
+    web[root] = (200, _html('Home') + '<img src="http://[x"><img src="/ok.png"><a href="/a">a</a>')
+    web[root + '/a'] = (200, _html('Page a'))
+    _sites_crawl(root)
+    assert _all('SELECT status FROM Sites') == [('ok',)]
+    assert sorted(_all('SELECT content_text FROM PageVersions')) == [('Home\na',), ('Page a',)]
+    assert ('["%s/ok.png"]' % root,) in _all('SELECT image_urls FROM PageVersions')
+
+
+def test_a_page_that_breaks_the_crawl_does_not_come_first_again(web, monkeypatch):
+    root = 'https://boom.example'
+    web[root] = (200, _html('Home') + '<a href="/bad">bad</a>')
+    web[root + '/bad'] = (200, _html('Bad'))
+    real = utils.extract_image_urls
+
+    def boom(html, url):
+        if url.endswith('/bad'):
+            raise RuntimeError('unexpected')
+        return real(html, url)
+    monkeypatch.setattr(utils, 'extract_image_urls', boom)
+    sw = crawler.SiteWatcher()
+    sw.add_site(root)
+    conn = db.get_conn()
+    conn.execute("UPDATE Pages SET last_checked='2026-01-01' WHERE url=?", (root,))  # so /bad goes first
+    conn.commit()
+    conn.close()
+    sw.run_cycle()
+    assert _all('SELECT status FROM Pages WHERE url=?', root + '/bad') == [('failed (error, see the log)',)]
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions') == [('Home\nbad',)]
+
+
+def test_a_site_removed_during_its_crawl_leaves_nothing_in_the_next_one(web, monkeypatch):
+    """Ids are used again: the rest of the old site's pages went into the new site."""
+    root = 'https://old.example'
+    web[root] = (200, _html('Old home') + '<a href="/a">a</a>')
+    web[root + '/a'] = (200, _html('Old a'))
+    web['https://new.example/x'] = (200, _html('New'))
+    sw = crawler.SiteWatcher()
+    old = sw.add_site(root)
+    get = crawler.http_get
+
+    def swap(url, **k):
+        if url == root + '/a' and _all("SELECT 1 FROM Sites WHERE root_url LIKE '%old%'"):
+            db.remove_site(old)
+            assert sw.add_site('https://new.example/x', only_page=True) == old
+        return get(url, **k)
+    monkeypatch.setattr(crawler, 'http_get', swap)
+    sw.run_cycle()
+    assert _all("SELECT url FROM Pages") == [('https://new.example/x',)]
+    assert _all("SELECT 1 FROM PageVersions WHERE content_text LIKE 'Old%'") == []
+
+
+def test_settings_saved_during_the_fetch_are_not_hidden_by_an_etag(web, monkeypatch):
+    url = 'https://race.example/a'
+    sw = crawler.SiteWatcher()
+    site_id = sw.add_site(url, only_page=True)
+
+    def get(u, **k):
+        app.test_client().post('/site/%d/edit' % site_id, data={'active': 'on', 'css_selector': '#p'})
+        return 200, {'content-type': 'text/html', 'etag': '"v1"'}, '<p id="p">Price</p><p>Rest</p>'
+    monkeypatch.setattr(crawler, 'http_get', get)
+    sw.run_cycle()
+    assert _all('SELECT etag FROM Pages') == [(None,)]
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions ORDER BY id DESC LIMIT 1') == [('Price',)]
+    assert _all('SELECT etag FROM Pages') == [('"v1"',)]
+
+
+def test_a_page_is_reported_gone_once_through_an_outage(web, monkeypatch):
+    url = 'https://flap.example/a'
+    sent = []
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append(c['event']))
+    web[url] = (200, _html('Here'))
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    for status in (200, 404, 500, 404, 0, 404):
+        web[url] = (status, _html('Here') if status == 200 else '')
+        sw.run_cycle()
+    assert sent == ['gone']
+    web[url] = (200, _html('Here'))
+    sw.run_cycle()
+    assert _all('SELECT status FROM Pages') == [('archived',)]
+
+
+def test_a_refused_webhook_body_does_not_hold_up_the_others(web, monkeypatch):
+    class Answer:
+        def __init__(self, code):
+            self.status_code = code
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
+    monkeypatch.setattr(crawler, '_webhook_down', False)
+    codes, sent = {'/bad': 400, '/later': 500}, []
+
+    def post(url, json, timeout):
+        sent.append(json['page_url'])
+        return Answer(codes.get(json['page_url'], 200))
+    monkeypatch.setattr(crawler.requests, 'post', post)
+    for page in ('/bad', '/later', '/good'):
+        db.queue_webhook({'page_url': page})
+    crawler.send_queued_webhooks()
+    assert sent == ['/bad', '/later', '/good']
+    assert [b for b, in _all('SELECT body FROM WebhookQueue')] == ['{"page_url": "/later"}']
+
+
+def test_links_start_from_the_redirected_or_base_address(web, monkeypatch):
+    root = 'https://home.example'
+    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: (
+        200, {'content-type': 'text/html', 'x-final-url': root + '/en/'}, _html('Hi') + '<a href="about">a</a>'))
+    crawler.SiteWatcher().add_site(root)
+    assert {u for u, in _all('SELECT url FROM Pages')} == {root, root + '/en/about'}
+    html = '<base href="/shop/"><a href="cart">c</a><img src="i.png">'
+    assert crawler.extract_internal_links(html, root, 'home.example') == [root + '/shop/cart']
+    assert utils.extract_image_urls(html, root) == [root + '/shop/i.png']
+
+
+def test_a_clock_set_back_does_not_lengthen_the_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr(crawler.time, 'sleep', waits.append)
+    sw = crawler.SiteWatcher()
+    sw._last_request_time[1] = crawler.time.time() + 3600
+    sw._maybe_sleep(1, 2)
+    assert waits == [2]

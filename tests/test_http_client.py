@@ -93,3 +93,16 @@ def test_a_public_site_cannot_redirect_the_crawler_inside(monkeypatch, start, en
     first.url, r.url, r.history = 'http://%s/' % start, 'http://%s/' % end, [first]
     _serve(monkeypatch, [r])
     assert http_client.get(first.url, retries=1) == ((200, r.headers, '<p>inner page</p>') if read else (0, {}, ''))
+
+
+@pytest.mark.parametrize('body, text', [
+    ('<p>Café open</p>'.encode(), '<p>Café open</p>'),
+    ('<meta charset="utf-8"><p>Café</p>'.encode(), '<meta charset="utf-8"><p>Café</p>'),
+    ('<meta charset="iso-8859-1"><p>5€</p>'.encode('cp1252'), '<meta charset="iso-8859-1"><p>5€</p>'),
+    ('<meta charset="nonsense"><p>é</p>'.encode(), '<meta charset="nonsense"><p>é</p>'),
+    ('<meta charset="utf-16"><p>é</p>'.encode(), '<meta charset="utf-16"><p>é</p>'),
+])
+def test_encoding_without_a_charset_header(monkeypatch, body, text):
+    """It was guessed: "Café open" was stored as "CafÃ© open"."""
+    _serve(monkeypatch, [_resp(200, body, 'text/html')])
+    assert http_client.get('https://h.example/')[2] == text
