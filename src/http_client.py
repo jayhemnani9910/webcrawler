@@ -9,7 +9,7 @@ import threading
 import time
 import logging
 from typing import Optional, Tuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from bs4.dammit import EncodingDetector
 
@@ -71,7 +71,8 @@ def decode(body: bytes, content_type: str, charset: Optional[str], guess) -> str
 def is_private(url: str) -> bool:
     """True when url's host is, or resolves to, an address off the public internet."""
     try:
-        infos = socket.getaddrinfo(urlparse(url).hostname, None)
+        # %31%32%37.0.0.1 is decoded on the way out too.
+        infos = socket.getaddrinfo(unquote(urlparse(url).hostname or ''), None)
     except (OSError, UnicodeError):
         return False
     return any(not ipaddress.ip_address(i[4][0].split('%')[0]).is_global for i in infos)

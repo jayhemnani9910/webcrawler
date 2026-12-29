@@ -248,3 +248,10 @@ def test_a_redirect_into_this_network_is_not_even_asked(raw_server, monkeypatch)
     assert asked == ['/', '/']
     monkeypatch.setattr(http_client, 'is_private', lambda u: True)  # a private site may
     assert http_client.get(url)[0] == 200 and http_client.get_file(url, 'ua', 100) == (200, b'ok')
+
+
+@pytest.mark.parametrize('url, private', [
+    ('http://127.0.0.1/', True), ('http://%31%32%37.0.0.1/', True), ('http://127%2e0%2e0%2e1:80/', True), ('http://u:p@l%6fcalhost/', True),
+    ('http://[::1]/', True), ('http://[fe80::1%25lo]/', True), ('http://8.8.8.8/', False), ('http:///', False)])
+def test_an_address_in_this_network_is_known_however_it_is_written(url, private):
+    assert http_client.is_private(url) == private
