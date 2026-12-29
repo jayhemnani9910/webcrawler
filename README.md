@@ -77,6 +77,7 @@ With `--browser`, or "Load pages with: a headless browser" on the edit page, a s
 - A picture that is swapped while the text stays the same. New images are listed with the next change of the text.
 - Images that load later (`data-src`) are not listed as new images.
 - A page that redirects to a watched page of the site or to a login counts as gone. One that redirects anywhere else is followed: its change shows the text found there.
+- That a site moved. Its known pages are followed to a new domain, but new pages there are not found: add the new address. If `http://` stops answering without a redirect to `https://`, the site has to be removed and added again.
 - Clocks, counters, random boxes and, with `--browser`, popups that open after a while are changes like any other, until an ignore pattern or a CSS selector leaves them out. Patterns are not tried on lines over 2,000 characters.
 - That two addresses are one page (`/` and `/index.html`, `/x` and `/x/` with `--only-page`, or an old address that redirects to a page found only later). Each is watched, so a change is reported for both.
 - After an upgrade from a version before signed records, the first change of a page can list extra lines: older versions misread `£`, `é` and the like on some pages. If nothing else differs, the new text is stored and nothing is reported.
@@ -102,7 +103,7 @@ With `--browser`, or "Load pages with: a headless browser" on the edit page, a s
 
 `systemd/` has a service and a timer that fires every 2 hours. `sudo ./install_service.sh` installs both, creates a `website-watcher` user and keeps data in `/var/lib/website-watcher`. That user must be able to read the checkout, so put it somewhere like `/opt/webcrawler`; a `.venv` in it is used when there is one. `CRON.md` has a crontab line if you'd rather use cron.
 
-`scripts/backup_db.sh` writes a gzipped SQL dump of the database to `backups/`.
+`scripts/backup_db.sh` writes a gzipped SQL dump of the database to `backups/`. Keep a copy of the `keys/` folder too, in a safe place: without it `verify` fails for everything in a restored database.
 
 ## Tests
 

@@ -1,10 +1,10 @@
 Cron example (runs every 2 hours):
 
-Add the following to your crontab (edit via `crontab -e`):
+Add the following to your crontab (edit via `crontab -e`). `python3` must be the one the requirements are installed for: with a virtual environment, write its full path, e.g. `/path/to/webcrawler/.venv/bin/python`. Cron does not know what you `export` in a shell: if you use `WPS_DB_PATH` or another variable, put it on the line too, before `python3`, or cron works with another, empty database.
 
 ```
 # Run watcher every 2 hours
-0 */2 * * * cd /path/to/webcrawler && .venv/bin/python -m src.main run --once >> "$HOME/website-watcher.log" 2>&1
+0 */2 * * * cd /path/to/webcrawler && python3 -m src.main run --once >> "$HOME/website-watcher.log" 2>&1
 ```
 
 Systemd timer is preferred for nicer integration. See `systemd/` folder for examples.

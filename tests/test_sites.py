@@ -1660,3 +1660,13 @@ def test_images_belong_to_the_selected_part_and_have_no_session():
     one, two = ('https://f.example/file.php?id=31&sid=' + c * 32 for c in 'ab')
     assert utils.image_name(one) == utils.image_name(two) != utils.image_name(one.replace('31', '32'))
     assert utils.image_name('https://f.example/i.php?sid=5') != utils.image_name('https://f.example/i.php?sid=6')
+
+
+def test_run_says_when_there_is_nothing_to_watch(web, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['x', 'run', '--once'])
+    main_module.main()
+    assert 'No site to watch in %s' % db.DB_PATH in capsys.readouterr().out
+    web['https://a.example'] = (200, _html('Home'))
+    crawler.SiteWatcher().add_site('https://a.example')
+    main_module.main()
+    assert 'No site' not in capsys.readouterr().out

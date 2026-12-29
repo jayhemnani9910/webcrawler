@@ -225,6 +225,10 @@ def main():
         def job():
             before = db.last_change_id()
             say('Starting crawl cycle')
+            conn = db.get_conn()
+            if not conn.execute('SELECT 1 FROM Sites WHERE active=1').fetchone():
+                say(f'No site to watch in {db.DB_PATH}; `add-site` adds one')
+            conn.close()
             if sw.run_cycle() is False:
                 say('Another crawl is still running, nothing done')
                 return
