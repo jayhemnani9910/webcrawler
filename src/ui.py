@@ -233,6 +233,9 @@ def site_edit(site_id):
     use_browser = 1 if request.form.get('use_browser', str(site['use_browser'])) == '1' else 0
     cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, use_browser=?, css_selector=?, ignore_patterns=? WHERE id=?',
                 (active, user_agent, crawl_delay, whole_page, use_browser, css_selector, (ignore_patterns or '').strip() or None, site_id))
+    if (whole_page, use_browser, css_selector) != (site['whole_page'], site['use_browser'], site['css_selector']):
+      # Else the server answers "not modified" and the new choice waits until the page changes.
+      cur.execute('UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?', (site_id,))
     conn.commit()
     conn.close()
     return redirect(url_for('site_view', site_id=site_id))

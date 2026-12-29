@@ -4,6 +4,7 @@ import itertools
 import pytest
 
 from src import crawler, db, envelope
+from src.ui import app
 
 
 _site_numbers = itertools.count(1)
@@ -405,3 +406,16 @@ def test_main_article_mode_still_works(site):
     site.crawl()
     text = _versions(site.id, a)[0]['content_text']
     assert 'main article' in text and 'Side note' not in text
+
+
+def test_a_new_selector_applies_to_a_page_that_did_not_change(site):
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, '<p>Ad</p><p id="x">Wanted</p>')}
+    site.validators[a] = ('"v1"', None)
+    site.crawl()
+    app.test_client().post('/site/%d/edit' % site.id, data={'active': 'on', 'css_selector': '#x'})
+    site.crawl()
+    assert [v['content_text'] for v in _versions(site.id, a)] == ['Ad\nWanted', 'Wanted']
+    app.test_client().post('/site/%d/edit' % site.id, data={'active': 'on', 'crawl_delay': '5'})
+    site.crawl()
+    assert (a, '"v1"', None) in site.requests[-2:]
