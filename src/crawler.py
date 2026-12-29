@@ -399,7 +399,7 @@ class SiteWatcher:
         # Already watched under its other name (with or without www.)? Keep to that
         # one: pages are stored under it, and a second name stored them all twice.
         root = site['normalized_root']
-        host = urlparse(root).netloc.removeprefix('www.')
+        host = urlparse(root).netloc.rpartition('@')[2].removeprefix('www.')
         # initial discovery
         # fetch robots.txt and homepage and extract a few internal links
         crawl_delay = 1
@@ -470,7 +470,7 @@ class SiteWatcher:
         'blocked' (disallowed by robots.txt)."""
         counts = {'fetched': 0, 'failed': 0, 'unreadable': 0, 'blocked': 0}
         root = site_row['normalized_root']
-        host = urlparse(root).netloc.removeprefix('www.')
+        host = urlparse(root).netloc.rpartition('@')[2].removeprefix('www.')
         site_id = site_row['id']
         # load robots and crawl_delay
         robots_txt = site_row['robots_txt'] or ''
@@ -553,7 +553,7 @@ class SiteWatcher:
             # check robots for this specific url; help.example.com has rules of its own
             ua = site_row['user_agent'] or USER_AGENT
             origin = '%s://%s' % urlparse(url)[:2]
-            if urlparse(url).netloc.lower().removeprefix('www.') == host.lower():
+            if urlparse(url).netloc.rpartition('@')[2].lower().removeprefix('www.') == host.lower():
                 origin = None  # the site itself
             if origin not in rules:
                 text = fetch_robots(origin, ua)
@@ -780,7 +780,7 @@ class SiteWatcher:
         # host, each waiting for the one before, held up all others.
         ids, turns = [], Counter()
         for r in cur.execute("SELECT id, normalized_root FROM Sites WHERE active=1").fetchall():
-            host = urlparse(r['normalized_root'] or '').netloc.removeprefix('www.')
+            host = urlparse(r['normalized_root'] or '').netloc.rpartition('@')[2].removeprefix('www.')
             ids.append((turns[host], r['id']))
             turns[host] += 1
         ids = [site_id for _, site_id in sorted(ids)]

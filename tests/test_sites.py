@@ -837,6 +837,17 @@ def test_pictures_only_a_browser_shows_are_not_new_at_the_next_edit(web):
     assert [json.loads(i or '[]') for i, in _all('SELECT new_image_urls FROM Changes')] == [[]]
 
 
+@pytest.mark.parametrize('login', ['', 'u:p@'])
+def test_www_links_use_the_rules_of_the_site(web, monkeypatch, login):
+    """While robots.txt could not be read, a site with a login did not read them."""
+    root, prices = 'https://%srules.example' % login, 'https://%swww.rules.example/prices' % login
+    monkeypatch.setattr(crawler, 'fetch_robots', lambda *a: None)
+    web[root] = (200, _html('Home') + '<a href="https://www.rules.example/prices">p</a>')
+    web[prices] = (200, _html('Lamp 5'))
+    _sites_crawl(root)
+    assert dict(_all('SELECT url, status FROM Pages')) == {root: 'archived', prices: 'archived'}
+
+
 def test_a_page_inside_this_network_is_not_read(web, monkeypatch):
     root, inside = 'https://pub.example', 'https://in.pub.example/router'
     web[root] = (200, _html('Home') + '<a href="%s">x</a>' % inside)
