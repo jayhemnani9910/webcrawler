@@ -16,11 +16,6 @@ try:
     import fcntl
 except ImportError:  # Windows
     fcntl = None
-try:
-    from reppy.robots import Robots as ReppyRobots
-    _HAS_REPPY = True
-except Exception:
-    _HAS_REPPY = False
 
 from . import utils
 from . import db
@@ -380,26 +375,16 @@ class SiteWatcher:
         host = urlparse(root).netloc.removeprefix('www.')
         # initial discovery
         # fetch robots.txt and homepage and extract a few internal links
-        # prefer using reppy to fetch/parse robots if available
         crawl_delay = 1
         robots_txt = ''
         parser = None
         ua = self._get_site_user_agent(site_id) or USER_AGENT
         try:
-            if _HAS_REPPY:
-                # Reppy can fetch remote robots.txt and parse it
-                try:
-                    robots_obj = ReppyRobots.fetch(urljoin(root, '/robots.txt'))
-                    parser = robots_obj
-                    # reppy provides crawl delay via robots_obj.agent(agent).crawl_delay
-                except Exception:
-                    parser = None
-            else:
-                robots_txt = fetch_robots(root, ua) or ''
-                parser = robots.Rules(robots_txt)
-                # Only the group for our agent counts; the old line scan took the
-                # last Crawl-delay in the file, whichever bot it was meant for.
-                crawl_delay = robots_crawl_delay(parser, ua) or 1
+            robots_txt = fetch_robots(root, ua) or ''
+            parser = robots.Rules(robots_txt)
+            # Only the group for our agent counts; the old line scan took the
+            # last Crawl-delay in the file, whichever bot it was meant for.
+            crawl_delay = robots_crawl_delay(parser, ua) or 1
         except Exception:
             parser = None
         # The page typed too: https://host/docs/ may not be linked from the homepage.
@@ -461,24 +446,18 @@ class SiteWatcher:
         crawl_delay = min(site_row['crawl_delay'] or 1, MAX_CRAWL_DELAY)
         parser = None
         try:
-            if _HAS_REPPY:
-                try:
-                    parser = ReppyRobots.fetch(urljoin(root, '/robots.txt'))
-                except Exception:
-                    parser = None
-            else:
-                # Fetch robots.txt again every crawl: rules saved at add-site went
-                # stale, and an empty saved copy made the old parser fetch
-                # it with no timeout. Keep the saved copy if the site is unreachable.
-                ua = site_row['user_agent'] or USER_AGENT
-                fresh = fetch_robots(root, ua)
-                if fresh is not None and fresh != robots_txt:
-                    robots_txt = fresh
-                    with db.writing() as conn:
-                        conn.execute('UPDATE Sites SET robots_txt=? WHERE id=?', (robots_txt, site_id))
-                parser = robots.Rules(robots_txt)
-                # The site's own delay (edit form) stays the floor.
-                crawl_delay = max(crawl_delay, robots_crawl_delay(parser, ua) or 0)
+            # Fetch robots.txt again every crawl: rules saved at add-site went
+            # stale, and an empty saved copy made the old parser fetch
+            # it with no timeout. Keep the saved copy if the site is unreachable.
+            ua = site_row['user_agent'] or USER_AGENT
+            fresh = fetch_robots(root, ua)
+            if fresh is not None and fresh != robots_txt:
+                robots_txt = fresh
+                with db.writing() as conn:
+                    conn.execute('UPDATE Sites SET robots_txt=? WHERE id=?', (robots_txt, site_id))
+            parser = robots.Rules(robots_txt)
+            # The site's own delay (edit form) stays the floor.
+            crawl_delay = max(crawl_delay, robots_crawl_delay(parser, ua) or 0)
         except Exception:
             parser = None
         try:
@@ -542,7 +521,7 @@ class SiteWatcher:
             origin = '%s://%s' % urlparse(url)[:2]
             page_host = urlparse(url).netloc.removeprefix('www.')
             if page_host not in rules:
-                rules[page_host] = ReppyRobots.fetch(origin + '/robots.txt') if _HAS_REPPY else robots.Rules(fetch_robots(origin, ua))
+                rules[page_host] = robots.Rules(fetch_robots(origin, ua))
             if not self._allowed(rules[page_host], ua, url):
                 counts['blocked'] += 1
                 db.set_page_status(page_id, 'blocked by robots.txt')
@@ -900,7 +879,7 @@ class SiteWatcher:
         if not parser:
             return True
         try:
-            return parser.allowed(url, user_agent) if _HAS_REPPY else parser.can_fetch(user_agent, url)
+            return parser.can_fetch(user_agent, url)
         except Exception:
             return True
 

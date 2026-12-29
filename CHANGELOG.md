@@ -32,6 +32,7 @@ There are no tagged releases yet.
 
 ### Changed
 - APScheduler dropped: `run` waits by itself, and Ctrl-C ends a crawl at once.
+- The optional reppy package (last released in 2019) is no longer used for robots.txt.
 - **Before upgrading a Docker setup:** the signing key used to live inside the container and is lost with it, and then older versions no longer verify. Copy it out first with `docker compose cp watcher:/app/keys ./old-keys`. After the upgrade put it back: `docker compose cp ./old-keys/. watcher:/var/lib/website-watcher/keys/`, then `docker compose exec -u root watcher chown -R watcher /var/lib/website-watcher/keys` and `docker compose restart`.
 - Upgrading an old database merges two entries for one site (`https://a.com` and `https://a.com/menu`): the first gets the pages and versions of the second, which is turned off. Left alone, every change would be reported twice.
 - New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.

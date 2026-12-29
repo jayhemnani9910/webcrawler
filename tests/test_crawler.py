@@ -13,7 +13,6 @@ def test_crawl_archives_homepage(monkeypatch, tmp_path, registered_with_watcher)
     from src import anchor
 
     monkeypatch.setattr(anchor, 'anchor_hash', lambda *_: (None, None))
-    monkeypatch.setattr(crawler, '_HAS_REPPY', False)
     monkeypatch.setattr(crawler, 'fetch_robots', lambda *_: 'User-agent: *\nAllow: /')
     monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda *_: [])
     monkeypatch.setattr(crawler, 'archive_url', lambda *_: {})
