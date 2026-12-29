@@ -93,6 +93,7 @@ def main():
     webp.add_argument('--port', type=number(1, 65535), default=1212)
     searchp = sub.add_parser('search')
     searchp.add_argument('query')
+    searchp.add_argument('--limit', type=number(1, 1_000_000), default=20, help='how many to show (default 20)')
     verifyp = sub.add_parser('verify', help='check the hash, signature and chain of every stored version')
     verifyp.add_argument('--site', type=ROW_ID, help='only this site id')
     verifyp.add_argument('--allow-unsigned', action='store_true', help='accept versions that have no signature')
@@ -176,11 +177,13 @@ def main():
     if args.cmd == 'search':
         if not args.query.strip():
             sys.exit('search: nothing to search for')
-        rows = db.search_page_versions(args.query, limit=20)
+        rows = db.search_page_versions(args.query, limit=args.limit)
         if not rows:
             print('no results', file=sys.stderr)
         for r in rows:
             print(format_search_hit(r))
+        if len(rows) == args.limit and (total := db.search_counts(args.query)[0]) > len(rows):
+            print(f'the best {len(rows)} of {total}; --limit shows more', file=sys.stderr)
         return
     if args.cmd == 'verify':
         from .envelope import verify_all
@@ -214,8 +217,8 @@ def main():
                 rows = [r for r in db.recent_changes(limit=1000) if r['id'] > before]
                 if rows:
                     print(f"{len(rows)} change{'' if len(rows) == 1 else 's'}, `changes` shows them:")
-                    for url in dict.fromkeys(r['url'] for r in rows):
-                        print('  ' + str(url))
+                    for r in rows:
+                        print(printable(f"  {r['url']}"))
         if args.once:
             job()
             return
@@ -235,5 +238,9 @@ def main():
             print('Shutting down')
 
 if __name__ == '__main__':
-    db.init_db()
-    main()
+    try:
+        db.init_db()
+        main()
+    except KeyboardInterrupt:
+        print('\nStopped')
+        sys.exit(130)  # what a shell expects after Ctrl-C

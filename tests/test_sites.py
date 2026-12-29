@@ -811,3 +811,17 @@ def test_images_with_a_huge_base_stay_small():
     html = '<base href="http://x.example/%s/">' % ('a' * 100_000) + ''.join('<img src="%d.png">' % i for i in range(5000))
     images = utils.extract_image_urls(html, 'http://t.example/')
     assert len(images) == utils.MAX_IMAGES and images[0] == 'http://t.example/0.png'
+
+
+def test_search_says_when_there_is_more(web, monkeypatch, capsys):
+    root = 'https://many.example'
+    web[root] = (200, _html('Home') + ''.join('<a href="/%d">x</a>' % i for i in range(4)))
+    for i in range(4):
+        web['%s/%d' % (root, i)] = (200, _html('Bread %d' % i))
+    _sites_crawl(root)
+    for limit, note in (('3', 'the best 3 of 4; --limit shows more\n'), ('4', '')):
+        monkeypatch.setattr(sys, 'argv', ['main', 'search', 'bread', '--limit', limit])
+        capsys.readouterr()
+        main_module.main()
+        out = capsys.readouterr()
+        assert len(out.out.splitlines()) == int(limit) and out.err == note
