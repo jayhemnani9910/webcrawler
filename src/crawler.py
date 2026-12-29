@@ -16,14 +16,13 @@ try:
     from reppy.robots import Robots as ReppyRobots
     _HAS_REPPY = True
 except Exception:
-    from urllib.robotparser import RobotFileParser
     _HAS_REPPY = False
 
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
 from .http_client import FINAL_URL, get as http_get
-from . import browser, crypto_asym, envelope
+from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
 
@@ -126,6 +125,14 @@ def parse_sitemap_urls(root_url, robots_txt=''):
                     break
     return found
 
+def homepage_links(root, resp_headers, html):
+    """Links on a site's homepage. They start from where it redirected to, unless
+    that is another domain: its links would all count as off-site."""
+    root_netloc = urlparse(root).netloc
+    base = resp_headers.get(FINAL_URL) or root
+    return extract_internal_links(html, base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root, root_netloc, limit=30)
+
+
 def extract_internal_links(html, base_url, root_netloc, limit=50):
     soup = BeautifulSoup(html, 'lxml')
     base_url = utils.link_base(soup, base_url)
@@ -170,8 +177,11 @@ def _post_webhook(change):
     host = urlparse(url).hostname
     try:
         r = requests.post(url, json=change, timeout=10)
-        if getattr(r, 'history', None) and r.request.method != 'POST':
-            # A 301 or 302 turns the POST into a GET, and the change was lost.
+        if getattr(r, 'history', None) and r.request.method != 'POST' and (
+                r.history[0].status_code == 301 or urlparse(r.url).path.rstrip('/') == urlparse(url).path.rstrip('/')):
+            # The hook has moved (https://, a slash at the end), and the redirect made
+            # the POST a GET: the change was lost. A 302 or 303 to some other page
+            # is how a few hooks answer after taking it.
             logger.warning('Webhook %s redirects to %s; set WPS_WEBHOOK_URL to its final address',
                            host, urlparse(r.url).scheme + '://' + urlparse(r.url).netloc)
             return None
@@ -271,7 +281,18 @@ class SiteWatcher:
         css_selector = utils.check_selector(css_selector)
         url = utils.clean_site_url(url)
         root = utils.normalize_root(url)
+        # What the person adding it should know; the command line prints these.
+        self.notes = []
+        conn = db.get_conn()
+        before = {r['id']: r for r in conn.execute('SELECT * FROM Sites').fetchall()}
+        conn.close()
         site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page, css_selector=css_selector, use_browser=use_browser)
+        old = before.get(site_id)
+        if old and css_selector and old['css_selector'] and old['css_selector'] != css_selector:
+            self.notes.append('it was already watched with the selector %s; that is now %s. To watch both, use "%s, %s"' % (
+                old['css_selector'], css_selector, old['css_selector'], css_selector))
+        if old and not old['active']:
+            self.notes.append('it is turned off; turn it on again on its edit page')
         logger.info('Added site %s as id=%s', url if only_page else root, site_id)
         if only_page:
             db.upsert_page(site_id, url, utils.normalize_url(url, urlparse(root).netloc))
@@ -298,17 +319,18 @@ class SiteWatcher:
                     parser = None
             else:
                 robots_txt = fetch_robots(root) or ''
-                parser = RobotFileParser()
-                parser.parse(robots_txt.splitlines())
+                parser = robots.Rules(robots_txt)
                 # Only the group for our agent counts; the old line scan took the
                 # last Crawl-delay in the file, whichever bot it was meant for.
                 crawl_delay = robots_crawl_delay(parser, user_agent or USER_AGENT) or 1
         except Exception:
             parser = None
         candidates = {root, *parse_sitemap_urls(root, robots_txt)}
-        # update DB with robots and crawl_delay
+        # update DB with robots
         conn = db.get_conn()
-        conn.execute("UPDATE Sites SET robots_txt=?, crawl_delay=? WHERE id=?", (robots_txt, crawl_delay, site_id))
+        # Not the delay: every crawl reads it from robots.txt, and Sites.crawl_delay
+        # is the owner's own setting, which adding the site again used to reset.
+        conn.execute("UPDATE Sites SET robots_txt=? WHERE id=?", (robots_txt, site_id))
         conn.commit()
         conn.close()
         try:
@@ -319,11 +341,16 @@ class SiteWatcher:
             status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
             self._last_request_time[site_id] = time.time()
             if status == 200 and body:
-                links = extract_internal_links(body, resp_headers.get(FINAL_URL) or root, urlparse(root).netloc, limit=30)
+                links = homepage_links(root, resp_headers, body)
                 candidates.update(links)
+            else:
+                self.notes.append('its homepage could not be read now (%s); every crawl tries again' % (
+                    'answer %s' % status if status else 'no answer'))
         except Exception as e:
             logger.exception('Error fetching homepage %s: %s', root, e)
         for u in candidates:
+            if root.startswith('https://') and u.startswith('http://' + urlparse(root).netloc + '/'):
+                u = 'https' + u[4:]  # an old sitemap; plain http may not answer at all
             norm = utils.normalize_url(u, urlparse(root).netloc)
             db.upsert_page(site_id, u, norm)
         return site_id
@@ -366,7 +393,7 @@ class SiteWatcher:
                     parser = None
             else:
                 # Fetch robots.txt again every crawl: rules saved at add-site went
-                # stale, and an empty saved copy made RobotFileParser.read() fetch
+                # stale, and an empty saved copy made the old parser fetch
                 # it with no timeout. Keep the saved copy if the site is unreachable.
                 ua = site_row['user_agent'] or USER_AGENT
                 fresh = fetch_robots(root, ua)
@@ -376,8 +403,7 @@ class SiteWatcher:
                     conn.execute('UPDATE Sites SET robots_txt=? WHERE id=?', (robots_txt, site_id))
                     conn.commit()
                     conn.close()
-                parser = RobotFileParser()
-                parser.parse(robots_txt.splitlines())
+                parser = robots.Rules(robots_txt)
                 # The site's own delay (edit form) stays the floor.
                 crawl_delay = max(crawl_delay, robots_crawl_delay(parser, ua) or 0)
         except Exception:
@@ -402,7 +428,7 @@ class SiteWatcher:
                     home = status, resp_headers, body = fetch(root)
                     self._last_request_time[site_id] = time.time()
                     if status == 200 and body:
-                        candidates.update(extract_internal_links(body, resp_headers.get(FINAL_URL) or root, urlparse(root).netloc, limit=30))
+                        candidates.update(homepage_links(root, resp_headers, body))
             except Exception:
                 logger.exception('Reading links from %s failed', root)
         # upsert pages
@@ -410,6 +436,8 @@ class SiteWatcher:
             return counts
         found = set()
         for u in candidates:
+            if root.startswith('https://') and u.startswith('http://' + urlparse(root).netloc + '/'):
+                u = 'https' + u[4:]  # an old sitemap; plain http may not answer at all
             norm = utils.normalize_url(u, urlparse(root).netloc)
             found.add(db.upsert_page(site_id, u, norm))
         # archive pending or previously archived pages
@@ -495,6 +523,10 @@ class SiteWatcher:
                 if status == 200 and body:
                     html = body
                     final_url = resp_headers.get(FINAL_URL) or url
+                    if self._is_elsewhere(site_row, page_id, url, final_url):
+                        counts['unreadable'] += 1
+                        self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
+                        continue
                     plain = content_type.startswith('text/plain')
                 elif status == 304:
                     # not modified
@@ -505,19 +537,14 @@ class SiteWatcher:
                     logger.info('No archived HTML and live fetch failed for %s (status %s), skipping', url, status)
                     if status in (404, 410):
                         counts['unreadable'] += 1
-                        db.set_page_status(page_id, 'gone (%s)' % status)
-                        if last_ver and not (row['status'] or '').startswith('gone'):
-                            notify_change({'event': 'gone', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
-                                           'new_version_id': None, 'archived_at': archived_at,
-                                           'added': '', 'removed': '', 'new_image_urls': []})
-                        elif not last_ver and site_row['discover'] and page_id not in found:
+                        self._page_gone(row, last_ver, 'gone (%s)' % status, archived_at)
+                        if not last_ver and site_row['discover'] and page_id not in found:
                             # A dead link the site no longer has: nothing stored, nothing to watch.
                             db.forget_page(page_id)
                     else:
                         counts['failed'] += 1
                         # A gone page stays gone through an outage, or it is reported gone again after it.
-                        gone = (row['status'] or '').startswith('gone')
-                        db.set_page_status(page_id, row['status'] if gone else 'failed (%s)' % (
+                        db.set_page_status(page_id, row['status'] if self._is_gone(row) else 'failed (%s)' % (
                             'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
@@ -547,6 +574,9 @@ class SiteWatcher:
             if now != self._settings(site_row):
                 # Edited since: an ETag saved now would hide the new settings behind a 304.
                 validators = (None, None)
+            # A page read in a new way is not a changed page: store it, report nothing.
+            reread = row['status'] == 'pending'
+            next_status = 'archived' if now[:3] == self._settings(site_row)[:3] else 'pending'
             counts['fetched'] += 1
             h = utils.hash_text(text)
             images = utils.extract_image_urls(html, final_url)
@@ -556,7 +586,7 @@ class SiteWatcher:
             old_seen = utils.drop_ignored(last_ver['content_text'], ignore) if last_ver else None
             new_seen = utils.drop_ignored(text, ignore)
             if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
-                db.mark_page_archived(page_id, archived_at, validators)
+                db.mark_page_archived(page_id, archived_at, validators, next_status)
                 logger.info('No meaningful change for %s', url)
                 continue
             # Sign the page, time and previous version together with the text's hash.
@@ -568,14 +598,15 @@ class SiteWatcher:
                 logger.exception('Could not sign the new version of %s', url)
                 signature = None
             change = None
-            if last_ver:
+            if last_ver and not reread:
                 added, removed = utils.compute_diff(old_seen, new_seen)
                 old_images = []
                 try:
                     old_images = json.loads(last_ver['image_urls']) if last_ver['image_urls'] else []
                 except Exception:
                     old_images = []
-                new_images = [i for i in images if i not in old_images]
+                known = {utils.image_name(i) for i in old_images}
+                new_images = [i for i in images if utils.image_name(i) not in known]
                 change = (last_ver['id'], added, removed, new_images)
             new_vid = db.insert_version_with_change(site_id, page_id, archived_at, text, h, images,
                                                     signature=signature, content_hash_chain=chain, change=change,
@@ -609,7 +640,7 @@ class SiteWatcher:
                 notify_change({'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                                'new_version_id': new_vid, 'archived_at': archived_at,
                                'added': added, 'removed': removed, 'new_image_urls': new_images})
-            db.mark_page_archived(page_id, archived_at, validators)
+            db.mark_page_archived(page_id, archived_at, validators, next_status)
         return counts
 
     def run_cycle(self):
@@ -660,6 +691,32 @@ class SiteWatcher:
                 cur.execute("UPDATE Sites SET status='error' WHERE id=?", (s['id'],))
                 conn.commit()
         conn.close()
+
+    @staticmethod
+    def _is_gone(page_row):
+        return (page_row['status'] or '').startswith(('gone', 'redirects to'))
+
+    def _page_gone(self, page_row, last_ver, status, when):
+        """Record that a page is no longer at its address; the webhook hears it once."""
+        db.set_page_status(page_row['id'], status)
+        if last_ver and not self._is_gone(page_row):
+            notify_change({'event': 'gone', 'site_id': page_row['site_id'], 'page_url': page_row['url'],
+                           'old_version_id': last_ver['id'], 'new_version_id': None, 'archived_at': when,
+                           'added': '', 'removed': '', 'new_image_urls': []})
+
+    @staticmethod
+    def _is_elsewhere(site_row, page_id, url, final_url):
+        """True when a redirect led to a login form or to another watched page. Its
+        text was stored under the old address: a deleted post "changed" into the
+        homepage, and every later edit there was reported twice."""
+        was, now = urlparse(url).path.lower(), urlparse(final_url).path.lower()
+        if was.rstrip('/') == now.rstrip('/'):
+            return False
+        if any(x in now and x not in was for x in ('/login', '/signin', '/signup')):
+            return True
+        norm = utils.normalize_url(final_url, urlparse(site_row['normalized_root']).netloc)
+        other = db.find_page(site_row['id'], norm)
+        return bool(other and other['id'] != page_id and other['status'] in ('archived', 'pending'))
 
     @staticmethod
     def _settings(row):

@@ -7,7 +7,7 @@ import soupsieve
 from bs4 import BeautifulSoup, NavigableString, Tag
 from readability import Document
 
-TRACKING_PARAMS = re.compile(r'^(utm_|fbclid$|gclid$)', re.I)
+TRACKING_PARAMS = re.compile(r'^(utm_|fbclid$|gclid$|phpsessid$|jsessionid$|session_?id$)', re.I)
 
 def clean_site_url(url: str) -> str:
     """A typed address as a full http(s) URL without its #part. "example.com"
@@ -172,6 +172,12 @@ def link_base(soup, url: str) -> str:
         return urljoin(url, tag['href']) if tag else url
     except ValueError:
         return url
+
+
+def image_name(url: str) -> str:
+    """An image's address without the ?v=123 of a file, which only defeats caches."""
+    path = url.partition('?')[0]
+    return path if re.search(r'\.(jpe?g|png|gif|webp|avif|svg|ico)$', path, re.I) else url
 
 
 def extract_image_urls(html: str, base_url: str) -> list:

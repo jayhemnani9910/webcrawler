@@ -311,9 +311,9 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
             site_id = cur.lastrowid
         if user_agent:
             cur.execute("UPDATE Sites SET user_agent=? WHERE id=?", (user_agent, site_id))
-        if use_browser or css_selector:
-            # Read differently from now on: an old ETag would answer "not modified".
-            cur.execute("UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?", (site_id,))
+        now = cur.execute("SELECT css_selector, use_browser FROM Sites WHERE id=?", (site_id,)).fetchone()
+        if (use_browser and not now['use_browser']) or (css_selector and css_selector != now['css_selector']):
+            read_pages_anew(cur, site_id)
         if use_browser:
             cur.execute("UPDATE Sites SET use_browser=1 WHERE id=?", (site_id,))
         if css_selector:
@@ -322,6 +322,13 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
         return site_id
     finally:
         conn.close()
+
+
+def read_pages_anew(cur, site_id):
+    """After a change to how a site's pages are read. An old ETag would answer "not
+    modified"; 'pending' has the next crawl store the new text without calling it a change."""
+    cur.execute("UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?", (site_id,))
+    cur.execute("UPDATE Pages SET status='pending' WHERE site_id=? AND status='archived'", (site_id,))
 
 
 def remove_site(site_id):
@@ -349,17 +356,24 @@ def remove_site(site_id):
         conn.close()
 
 
-def upsert_page(site_id, url, normalized_url):
-    conn = get_conn()
-    cur = conn.cursor()
-    # http:// and https:// are one page: a site added as http:// that links to
-    # itself with https:// was stored, and reported, twice.
+def find_page(site_id, normalized_url):
+    """The page with this address or None. http:// and https:// are one page: a site
+    added as http:// that links to itself with https:// was stored, and reported, twice."""
     scheme, _, rest = normalized_url.partition('://')
     twin = {'http': 'https', 'https': 'http'}.get(scheme, scheme) + '://' + rest
-    row = cur.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, twin)).fetchone()
-    if row and not cur.execute("SELECT 1 FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone():
-        conn.close()
-        return row[0]
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM Pages WHERE site_id=? AND normalized_url IN (?, ?) ORDER BY normalized_url=? DESC",
+                       (site_id, normalized_url, twin, normalized_url)).fetchone()
+    conn.close()
+    return row
+
+
+def upsert_page(site_id, url, normalized_url):
+    known = find_page(site_id, normalized_url)
+    if known:
+        return known['id']
+    conn = get_conn()
+    cur = conn.cursor()
     cur.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status) VALUES (?, ?, ?, 'pending')",
                 (site_id, url, normalized_url))
     conn.commit()
@@ -384,12 +398,12 @@ def forget_page(page_id):
     conn.close()
 
 
-def mark_page_archived(page_id, archived_at, validators=None):
+def mark_page_archived(page_id, archived_at, validators=None, status='archived'):
     """validators: (etag, last_modified) from the server's last 200, sent back on
     the next fetch as If-None-Match / If-Modified-Since. Pass None to keep them."""
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("UPDATE Pages SET last_archived=?, last_checked=?, status='archived' WHERE id=?", (archived_at, archived_at, page_id))
+    cur.execute("UPDATE Pages SET last_archived=?, last_checked=?, status=? WHERE id=?", (archived_at, archived_at, status, page_id))
     if validators is not None:
         cur.execute("UPDATE Pages SET etag=?, last_modified=? WHERE id=?", (*validators, page_id))
     conn.commit()

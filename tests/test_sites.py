@@ -17,7 +17,8 @@ def web(tmp_path, monkeypatch):
     """An empty database and a fake web: web[url] = (status, html). A missing url is a 404."""
     pages = {}
     monkeypatch.setattr(db, 'DB_PATH', tmp_path / 's.db')
-    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: (*pages.get(url, (404, ''))[:1], {'content-type': 'text/html'}, pages.get(url, (404, ''))[1]))
+    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: (*pages.get(url, (404, ''))[:1], {'content-type': 'text/html', **dict([('x-final-url', pages[url][2])] if len(pages.get(url, ())) > 2 else [])},
+                                                         pages.get(url, (404, ''))[1]))
     monkeypatch.setattr(crawler, 'fetch_robots', lambda *a: pages.get('robots', ''))
     monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda *_: [])
     monkeypatch.setattr(crawler, 'archivebox_available', lambda: False)
@@ -486,7 +487,11 @@ def test_http_and_https_links_are_one_page(web):
 
 def test_a_webhook_that_redirects_keeps_the_change(web, monkeypatch):
     class Answer:
-        status_code, history, url = 200, ['301'], 'https://hook.example/x/'
+        status_code, url = 200, 'https://hook.example/x/'
+
+        class First:
+            status_code = 301
+        history = [First]
 
         class request:
             method = 'GET'
@@ -494,7 +499,15 @@ def test_a_webhook_that_redirects_keeps_the_change(web, monkeypatch):
     monkeypatch.setattr(crawler.requests, 'post', lambda *a, **k: Answer)
     crawler.notify_change({'page_url': '/a'})
     assert len(_all('SELECT * FROM WebhookQueue')) == 1
-    Answer.request.method = 'POST'  # a 307 or 308 repeats it
+    Answer.First.status_code = 302  # the same path, so still a move
+    crawler.send_queued_webhooks()
+    assert len(_all('SELECT * FROM WebhookQueue')) == 1
+    Answer.url = 'https://hook.example/thanks'  # taken, and answered with a page
+    crawler.send_queued_webhooks()
+    assert _all('SELECT * FROM WebhookQueue') == []
+    crawler._webhook_down = True
+    crawler.notify_change({'page_url': '/b'})
+    Answer.url, Answer.request.method = 'https://hook.example/x/', 'POST'  # a 307 or 308 repeats it
     crawler.send_queued_webhooks()
     assert _all('SELECT * FROM WebhookQueue') == []
 
@@ -518,3 +531,86 @@ def test_a_webhook_out_of_order_is_left_alone_for_the_cycle(web, monkeypatch):
         db.queue_webhook({'page_url': '/b'})
     crawler.send_queued_webhooks()
     assert len(calls) == 1 + crawler.MAX_WEBHOOK_FAILURES
+
+
+def test_a_page_that_redirects_to_another_watched_page_is_gone(web, monkeypatch):
+    """A deleted post "changed" into the homepage and copied its every later edit."""
+    root, sent = 'https://moved.example', []
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append((c['event'], c['page_url'])))
+    web[root] = (200, _html('Home') + '<a href="/post">p</a><a href="/me">m</a>')
+    web[root + '/post'], web[root + '/me'] = (200, _html('Post')), (200, _html('Me'))
+    _sites_crawl(root)
+    web[root + '/post'] = (200, web[root][1], root + '/')
+    web[root + '/me'] = (200, _html('Sign in'), root + '/login?next=/me')
+    sw = crawler.SiteWatcher()
+    sw.run_cycle()
+    sw.run_cycle()
+    assert sorted(sent) == [('gone', root + '/me'), ('gone', root + '/post')]
+    assert _all('SELECT * FROM Changes') == []
+    assert _all('SELECT status FROM Pages WHERE url=?', root + '/post') == [('redirects to %s/' % root,)]
+    web[root + '/post'] = (200, _html('Post is back'))
+    sw.run_cycle()
+    assert sent[-1] == ('changed', root + '/post')
+
+
+def test_a_redirect_to_the_same_page_or_an_unwatched_one_is_followed(web):
+    web['https://slash.example'] = (200, _html('Home') + '<a href="/a">a</a><a href="/latest">l</a>')
+    web['https://slash.example/a'] = (200, _html('Page a'), 'https://www.slash.example/a/')
+    web['https://slash.example/latest'] = (200, _html('Version 4'), 'https://slash.example/v4')
+    _sites_crawl('https://slash.example')
+    assert {t for t, in _all('SELECT content_text FROM PageVersions')} == {'Home\nal', 'Page a', 'Version 4'}
+
+
+def test_a_new_selector_or_text_mode_is_not_reported_as_a_change(web, monkeypatch, capsys):
+    url = 'https://lamp.example/a'
+    page = '<p id="price">$12</p><p id="stock">4 left</p>'
+    web[url] = (200, page)
+    _cli(monkeypatch, 'add-site', url, '--only-page', '--selector', '#price')
+    sw = crawler.SiteWatcher()
+    sw.run_cycle()
+    capsys.readouterr()
+    _cli(monkeypatch, 'add-site', url, '--only-page', '--selector', '#stock')
+    assert 'use "#price, #stock"' in capsys.readouterr().out
+    sw.run_cycle()
+    app.test_client().post('/site/1/edit', data={'active': 'on', 'css_selector': ''})
+    sw.run_cycle()
+    assert [t for t, in _all('SELECT content_text FROM PageVersions')] == ['$12', '4 left', '$12\n4 left']
+    assert _all('SELECT * FROM Changes') == []
+    web[url] = (200, page.replace('12', '99'))
+    sw.run_cycle()
+    assert _all('SELECT added_text FROM Changes') == [('$99',)]
+
+
+def test_adding_a_site_again_keeps_its_settings_and_says_what_matters(web, monkeypatch, capsys):
+    url = 'https://again2.example'
+    _cli(monkeypatch, 'add-site', url)
+    assert 'homepage could not be read now (answer 404)' in capsys.readouterr().out
+    app.test_client().post('/site/1/edit', data={'crawl_delay': '30'})
+    _cli(monkeypatch, 'add-site', url)
+    assert 'turned off' in capsys.readouterr().out
+    assert _all('SELECT crawl_delay, active FROM Sites') == [(30, 0)]
+
+
+def test_run_says_what_could_not_be_read(web, monkeypatch, capsys):
+    _cli(monkeypatch, 'add-site', 'https://down.example/a', '--only-page')
+    capsys.readouterr()
+    _cli(monkeypatch, 'run', '--once')
+    out = capsys.readouterr().out
+    assert 'https://down.example/a: error' in out and '1 gone (404)' in out
+
+
+def test_only_the_version_number_of_a_picture_changed(web):
+    url = 'https://pic.example/a'
+    web[url] = (200, _html('One') + '<img src="/a.png?v=1"><img src="/img?id=1">')
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    web[url] = (200, _html('Two') + '<img src="/a.png?v=2"><img src="/img?id=2">')
+    sw.run_cycle()
+    assert _all('SELECT new_image_urls FROM Changes') == [('["https://pic.example/img?id=2"]',)]
+
+
+def test_homepage_that_moved_to_another_domain_still_gives_its_links(web):
+    web['https://oldname.example'] = (200, _html('Hi') + '<a href="/a">a</a>', 'https://newname.example/')
+    crawler.SiteWatcher().add_site('https://oldname.example')
+    assert ('https://oldname.example/a',) in _all('SELECT url FROM Pages')

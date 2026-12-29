@@ -39,6 +39,13 @@ def format_change(row):
     return '\n'.join(lines)
 
 
+def print_unread_pages(cur, site_id):
+    """How many pages of a site were not read, by reason."""
+    for r in cur.execute("SELECT status, COUNT(*) AS n FROM Pages WHERE site_id=? AND status NOT IN ('archived', 'pending')"
+                         " GROUP BY status ORDER BY n DESC", (site_id,)).fetchall():
+        print(f"     {r['n']} {r['status']}")
+
+
 def number(low, high):
     """An argparse type: a whole number from low to high."""
     def parse(text):
@@ -99,6 +106,8 @@ def main():
         pages = conn.execute('SELECT COUNT(*) FROM Pages WHERE site_id=?', (sid,)).fetchone()[0]
         conn.close()
         print(f"watching {db.site_name(site)}, {pages} page{'' if pages == 1 else 's'} found; `run` crawls them")
+        for note in sw.notes:
+            print('note:', note)
         if site['discover'] and urlparse(utils.clean_site_url(args.url)).path not in ('', '/'):
             print('that is the whole site; --only-page watches just the page you gave')
         return
@@ -128,9 +137,7 @@ def main():
             last = s['last_crawled'] or 'never'
             off = '' if s['active'] else ' — turned off'
             print(f"{s['id']}: {db.site_name(s)} — pages={pages} — last_crawled={last} — status={s['status']}{off}")
-            for r in cur.execute("SELECT status, COUNT(*) AS n FROM Pages WHERE site_id=? AND status NOT IN ('archived', 'pending')"
-                                 " GROUP BY status ORDER BY n DESC", (s['id'],)).fetchall():
-                print(f"     {r['n']} {r['status']}")
+            print_unread_pages(cur, s['id'])
         if not sites:
             print('no sites yet; add one with: python -m src.main add-site https://example.com')
         conn.close()
@@ -193,6 +200,11 @@ def main():
                 print('Another crawl is still running, nothing done')
             else:
                 print('Crawl cycle completed')
+                conn = db.get_conn()
+                for s in conn.execute("SELECT * FROM Sites WHERE active=1 AND status!='ok'").fetchall():
+                    print(f"{db.site_name(s)}: {s['status']}")
+                    print_unread_pages(conn, s['id'])
+                conn.close()
                 rows = [r for r in db.recent_changes(limit=1000) if r['id'] > before]
                 if rows:
                     print(f"{len(rows)} change{'' if len(rows) == 1 else 's'}, `changes` shows them:")

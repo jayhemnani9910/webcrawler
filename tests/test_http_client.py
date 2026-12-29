@@ -128,3 +128,14 @@ def test_a_body_that_never_ends_is_given_up(monkeypatch):
     assert http_client.get('https://h.example/')[2] == ''
     Body.read_called = False
     assert http_client.get('https://h.example/')[2] == '' and not Body.read_called
+
+
+@pytest.mark.parametrize('body, content_type, text', [
+    ('\ufeffHi'.encode(), 'text/plain', 'Hi'),
+    ('<meta charset="iso-8859-9">ş 5€'.encode('cp1254'), 'text/html', '<meta charset="iso-8859-9">ş 5€'),
+    ('<!-- <meta charset="iso-8859-1"> --><meta charset="utf-8">café'.encode(), 'text/html',
+     '<!-- <meta charset="iso-8859-1"> --><meta charset="utf-8">café'),
+])
+def test_byte_order_marks_and_metas_in_comments(monkeypatch, body, content_type, text):
+    _serve(monkeypatch, [_resp(200, body, content_type)])
+    assert http_client.get('https://h.example/')[2] == text

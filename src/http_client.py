@@ -1,6 +1,7 @@
 import codecs
 import ipaddress
 import math
+import re
 import requests
 import socket
 import time
@@ -22,7 +23,7 @@ MAX_BODY_SECONDS = 60
 # What browsers read these charsets as: larger sets, with letters such as "€" and
 # "①" that the strict ones turn into "\ufffd".
 BROWSER_CODECS = {'iso8859-1': 'cp1252', 'ascii': 'cp1252', 'shift_jis': 'cp932',
-                  'gb2312': 'gb18030', 'gbk': 'gb18030', 'euc_kr': 'cp949'}
+                  'gb2312': 'gb18030', 'gbk': 'gb18030', 'euc_kr': 'cp949', 'iso8859-9': 'cp1254', 'tis-620': 'cp874'}
 # Added to the response headers: the address that answered, after redirects.
 FINAL_URL = 'x-final-url'
 
@@ -39,9 +40,12 @@ def _decode(body: bytes, content_type: str, charset: Optional[str], guess) -> st
 
     Without a charset the letters alone used to decide: "Café" was stored as "CafÃ©",
     and one more line on the page could flip the guess and show up as a change."""
+    if body.startswith(codecs.BOM_UTF8):
+        return body[3:].decode('utf-8', 'replace')
     names = [charset]
     if not charset:
-        names = [EncodingDetector.find_declared_encoding(body, is_html='html' in content_type)]
+        head = re.sub(rb'<!--.*?-->', b'', body[:8192], flags=re.S)  # a <meta> in a comment does not count
+        names = [EncodingDetector.find_declared_encoding(head, is_html='html' in content_type)]
         if (names[0] or '').startswith('utf-16'):
             names = ['utf-8']  # its <meta> could be read byte by byte, so it is not
     for name in names:

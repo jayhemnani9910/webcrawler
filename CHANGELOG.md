@@ -49,6 +49,11 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- A page that starts to redirect to a login form or to another watched page counts as gone, not as changed into that page.
+- robots.txt rules follow RFC 9309: the longest rule wins, and `*` and `$` work.
+- Changing the selector or the text mode no longer shows up as a change of the page.
+- `run` says which sites and pages could not be read; `add-site` says when the homepage does not answer, and no longer resets the crawl delay of a site you add again.
+- A picture whose `?v=` changed is not listed as a new image.
 - Running `install_service.sh` again keeps the settings in `/etc/default/website-watcher`.
 - `scripts/backup_db.sh` fails when there is no database, instead of backing up an empty one.
 - A page stuck in a script loop no longer hangs a crawl that uses the browser.

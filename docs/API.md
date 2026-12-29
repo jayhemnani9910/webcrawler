@@ -11,7 +11,7 @@ Endpoints
 
 /site/<id> (GET)
 - Web UI: lists pages for a site, and why a page was not read in the last crawl:
-  gone (404), failed (503), no text, not a web page, blocked by robots.txt.
+  gone (404), redirects to another watched page, failed (503), no text, not a web page, blocked by robots.txt.
 
 /site/<id>/edit (GET, POST)
 - Web UI: view/edit a site's active flag, user agent, crawl delay, text to watch
