@@ -333,6 +333,7 @@ def test_changes_are_shown_after_a_run_and_by_command(web, monkeypatch, capsys):
     _cli(monkeypatch, 'changes', '--site', '1')
     out = capsys.readouterr().out
     assert root in out and '  - Bread $4\n  + Bread $6' in out
+    crawler.SiteWatcher().add_site('https://quiet.example')
     _cli(monkeypatch, 'changes', '--site', '2')
     assert 'no changes yet' in capsys.readouterr().out
 
@@ -1243,3 +1244,49 @@ def test_adding_a_merged_site_again_finds_the_one_in_use(web):
     conn.commit()
     conn.close()
     assert db.add_site('https://m.example', 'https://m.example') == 2
+
+
+def test_http_and_https_of_one_host_are_one_site(web):
+    web['http://two.example'] = (200, _html('Home'))
+    _sites_crawl('http://two.example')
+    sw = crawler.SiteWatcher()
+    assert sw.add_site('https://www.two.example') == 1 and 'already watched as http://two.example' in sw.notes[0]
+    one = sw.add_site('http://two.example/desk', only_page=True)
+    assert sw.add_site('https://two.example/desk', only_page=True) == one
+    assert len(_all('SELECT * FROM Sites')) == 2
+
+
+def test_the_second_address_wins_when_the_first_never_answered(web):
+    web['http://plain.example'] = (200, _html('Home'))
+    sw = crawler.SiteWatcher()
+    for page in ('', '/desk'):
+        web['http://plain.example/desk'] = (200, _html('Desk'))
+        assert sw.add_site('https://plain.example' + page, only_page=bool(page)) == sw.add_site(
+            'http://plain.example' + page, only_page=bool(page))
+        assert sw.notes == []
+    sw.run_cycle()
+    assert _all('SELECT root_url FROM Sites') == [('http://plain.example',), ('http://plain.example/desk',)]
+    assert len(_all('SELECT * FROM PageVersions')) == 2 and _all("SELECT * FROM Pages WHERE url LIKE 'https%'") == []
+
+
+def test_crawl_delay_counts_per_host(web, monkeypatch):
+    now, slept = [1000.0], []
+    monkeypatch.setattr(crawler.time, 'time', lambda: now[0])
+    monkeypatch.setattr(crawler.time, 'sleep', lambda s: slept.append(s) or now.__setitem__(0, now[0] + s))
+    sw = crawler.SiteWatcher()
+    for page in 'abc':
+        web['https://shop.example/' + page] = (200, _html(page))
+        sw.add_site('https://shop.example/' + page, only_page=True)
+    sw.run_cycle()
+    assert slept == [1, 1]
+
+
+def test_an_https_switch_has_no_new_images():
+    names = {utils.image_name(s + 'a.example/i.jpg?v=2') for s in ('http://', 'https://', 'https://www.')}
+    assert len(names) == 1 and utils.image_name('https://b.example/i.jpg') not in names
+
+
+def test_changes_of_an_unknown_site(monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['main', 'changes', '--site', '99999'])
+    with pytest.raises(SystemExit, match='no site with id 99999'):
+        main_module.main()

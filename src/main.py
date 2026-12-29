@@ -150,6 +150,8 @@ def main():
         conn.close()
         return
     if args.cmd == 'changes':
+        if args.site and not db.is_site(args.site):
+            sys.exit(f'changes: no site with id {args.site}')
         rows = db.recent_changes(args.site, args.limit)
         print('\n\n'.join(format_change(r) for r in rows) or 'no changes yet')
         return
@@ -187,12 +189,8 @@ def main():
         return
     if args.cmd == 'verify':
         from .envelope import verify_all
-        if args.site:
-            conn = db.get_conn()
-            known = conn.execute('SELECT 1 FROM Sites WHERE id=?', (args.site,)).fetchone()
-            conn.close()
-            if not known:  # "0 failed" would read as a pass
-                sys.exit(f'verify: no site with id {args.site}')
+        if args.site and not db.is_site(args.site):  # "0 failed" would read as a pass
+            sys.exit(f'verify: no site with id {args.site}')
         try:
             counts, failures = verify_all(args.site, args.allow_unsigned)
         except (OSError, ValueError) as e:

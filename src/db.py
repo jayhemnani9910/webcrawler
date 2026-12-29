@@ -368,24 +368,40 @@ def site_name(site):
     return site['normalized_root'] if site['discover'] else site['root_url']
 
 
+def is_site(site_id):
+    conn = get_conn()
+    known = conn.execute('SELECT 1 FROM Sites WHERE id=?', (site_id,)).fetchone()
+    conn.close()
+    return known is not None
+
+
 def add_site(root_url, normalized_root, user_agent=None, discover=True, css_selector=None, use_browser=False):
     conn = get_conn()
     try:
         cur = conn.cursor()
         row = None
         if discover:
-            # "https://a.com", "https://a.com/" and "https://www.a.com" are one site.
-            bare = normalized_root.replace('://www.', '://', 1)
-            row = cur.execute("SELECT id FROM Sites WHERE discover=1 AND normalized_root IN (?, ?)"
-                              " ORDER BY active DESC, id",
-                              (bare, bare.replace('://', '://www.', 1))).fetchone()
+            # "https://a.com", "https://a.com/", "http://a.com" and "https://www.a.com" are one site.
+            host = normalized_root.partition('://')[2].removeprefix('www.')
+            row = cur.execute("SELECT id, normalized_root FROM Sites WHERE discover=1 AND normalized_root IN (?, ?, ?, ?)"
+                              " ORDER BY active DESC, normalized_root=? DESC, id",
+                              (*(s + w + host for s in ('https://', 'http://') for w in ('', 'www.')), normalized_root)).fetchone()
         if row is None:
-            row = cur.execute("SELECT id, discover FROM Sites WHERE root_url=?", (root_url,)).fetchone()
+            twin = root_url.replace('http', 'https', 1) if root_url.startswith('http:') else root_url.replace('https', 'http', 1)
+            row = cur.execute("SELECT id, discover, normalized_root FROM Sites WHERE root_url IN (?, ?) ORDER BY root_url=? DESC",
+                              (root_url, twin, root_url)).fetchone()
             if row and bool(row['discover']) != discover:
                 raise ValueError('%s is already watched as site %s (%s); remove that one first' % (
                     root_url, row['id'], 'the whole site' if row['discover'] else 'only that page'))
         if row:
             site_id = row['id']
+            if row['normalized_root'] != normalized_root and not (
+                    cur.execute("SELECT 1 FROM PageVersions WHERE site_id=?", (site_id,)).fetchone()
+                    or cur.execute("SELECT 1 FROM Sites WHERE root_url=?", (root_url,)).fetchone()):
+                # Nothing was ever read there: the first address was the wrong one, say
+                # https:// for a site that only answers on http://.
+                cur.execute("UPDATE Sites SET root_url=?, normalized_root=? WHERE id=?", (root_url, normalized_root, site_id))
+                cur.execute("DELETE FROM Pages WHERE site_id=?", (site_id,))
         else:
             cur.execute("INSERT INTO Sites (root_url, normalized_root, active, status, whole_page, discover) VALUES (?, ?, 1, 'ok', 1, ?)",
                         (root_url, normalized_root, int(discover)))

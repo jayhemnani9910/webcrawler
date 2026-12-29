@@ -234,7 +234,9 @@ def link_base(soup, url: str) -> str:
 
 
 def image_name(url: str) -> str:
-    """An image's address without the ?v=123 of a file, which only defeats caches."""
+    """An image's address without the ?v=123 of a file, which only defeats caches, and
+    without http://, https:// and www.: a site that moves to https:// has no new images."""
+    url = re.sub(r'^https?://(www\.)?', '', url)
     path = url.partition('?')[0]
     return path if re.search(r'\.(jpe?g|png|gif|webp|avif|svg|ico)$', path, re.I) else url
 

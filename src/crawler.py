@@ -299,7 +299,7 @@ def crawl_lock():
 class SiteWatcher:
     def __init__(self):
         db.init_db()
-        # track last request time per site to respect crawl-delay
+        # track last request time per host to respect crawl-delay
         self._last_request_time = {}
 
     def _get_site_user_agent(self, site_id):
@@ -329,6 +329,12 @@ class SiteWatcher:
         if old and css_selector and old['css_selector'] and old['css_selector'] != css_selector:
             self.notes.append('it was already watched with the selector %s; that is now %s. To watch both, use "%s, %s"' % (
                 old['css_selector'], css_selector, old['css_selector'], css_selector))
+        conn = db.get_conn()
+        site = conn.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
+        conn.close()
+        name = db.site_name(site)
+        if old and urlparse(name).scheme != urlparse(root).scheme:
+            self.notes.append('it was already watched as %s and stays so' % name)
         if old and not old['active']:
             self.notes.append('it is turned off; turn it on again on its edit page')
         logger.info('Added site %s as id=%s', url if only_page else root, site_id)
@@ -337,9 +343,8 @@ class SiteWatcher:
             return site_id
         # Already watched under its other name (with or without www.)? Keep to that
         # one: pages are stored under it, and a second name stored them all twice.
-        conn = db.get_conn()
-        root = conn.execute('SELECT normalized_root FROM Sites WHERE id=?', (site_id,)).fetchone()['normalized_root']
-        conn.close()
+        root = site['normalized_root']
+        host = urlparse(root).netloc.removeprefix('www.')
         # initial discovery
         # fetch robots.txt and homepage and extract a few internal links
         # prefer using reppy to fetch/parse robots if available
@@ -371,12 +376,12 @@ class SiteWatcher:
             # is the owner's own setting, which adding the site again used to reset.
             conn.execute("UPDATE Sites SET robots_txt=? WHERE id=?", (robots_txt, site_id))
         try:
-            self._maybe_sleep(site_id, crawl_delay)
+            self._maybe_sleep(host, crawl_delay)
             # choose user agent: site-specific override or default
             ua = site_id and self._get_site_user_agent(site_id) or USER_AGENT
             logger.info('Fetching homepage %s with UA=%s', root, ua)
             status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
-            self._last_request_time[site_id] = time.time()
+            self._last_request_time[host] = time.time()
             if status == 200 and body:
                 links = homepage_links(root, resp_headers, body)
                 candidates.update(links)
@@ -415,6 +420,7 @@ class SiteWatcher:
         'blocked' (disallowed by robots.txt)."""
         counts = {'fetched': 0, 'failed': 0, 'unreadable': 0, 'blocked': 0}
         root = site_row['normalized_root']
+        host = urlparse(root).netloc.removeprefix('www.')
         site_id = site_row['id']
         # load robots and crawl_delay
         robots_txt = site_row['robots_txt'] or ''
@@ -457,9 +463,9 @@ class SiteWatcher:
             try:
                 # A disallowed homepage only hides its links; other pages may be allowed.
                 if self._allowed(parser, ua, root):
-                    self._maybe_sleep(site_id, crawl_delay)
+                    self._maybe_sleep(host, crawl_delay)
                     home = status, resp_headers, body = fetch(root)
-                    self._last_request_time[site_id] = time.time()
+                    self._last_request_time[host] = time.time()
                     if status == 200 and body:
                         candidates.update(homepage_links(root, resp_headers, body))
             except Exception:
@@ -508,7 +514,7 @@ class SiteWatcher:
             # waits a second full delay for nothing.
             meta = {}
             if archive_failures < 2 and archivebox_available():
-                self._maybe_sleep(site_id, crawl_delay)
+                self._maybe_sleep(host, crawl_delay)
                 try:
                     meta = archive_url(url)
                 except Exception as e:
@@ -516,7 +522,7 @@ class SiteWatcher:
                 # A broken or hung ArchiveBox took up to 20 minutes per page: after two
                 # failures in a row the rest of this site is fetched directly.
                 archive_failures = 0 if meta else archive_failures + 1
-                self._last_request_time[site_id] = time.time()
+                self._last_request_time[host] = time.time()
             # best-effort: get archived time
             archived_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             # try to locate HTML inside ArchiveBox output if metadata contains path
@@ -549,14 +555,14 @@ class SiteWatcher:
                     # Already read above, for its links.
                     status, resp_headers, body = home
                 else:
-                    self._maybe_sleep(site_id, crawl_delay)
+                    self._maybe_sleep(host, crawl_delay)
                     status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
                     if status == 304 and last_ver and last_ver['read_from'] is not None and (
                             self._read_from(site_row, url, resp_headers) != last_ver['read_from']):
                         # It leads to another page than last time, which may well use the same ETag.
-                        self._maybe_sleep(site_id, crawl_delay)
+                        self._maybe_sleep(host, crawl_delay)
                         status, resp_headers, body = fetch(url)
-                    self._last_request_time[site_id] = time.time()
+                    self._last_request_time[host] = time.time()
                     if not self._settings_now(site_row, row):
                         break  # removed meanwhile; its ids may be another site's by now
                 if status == 200:
@@ -848,9 +854,10 @@ class SiteWatcher:
         except Exception:
             return True
 
-    def _maybe_sleep(self, site_id, crawl_delay):
-        """Ensure we respect per-site crawl_delay by sleeping if needed."""
-        last = self._last_request_time.get(site_id)
+    def _maybe_sleep(self, host, crawl_delay):
+        """Ensure we respect crawl_delay by sleeping if needed. Per host: three pages of
+        one shop, each watched on its own, were read at once."""
+        last = self._last_request_time.get(host)
         if not last:
             return
         elapsed = time.time() - last
