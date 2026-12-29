@@ -458,6 +458,7 @@ class SiteWatcher:
         cur = conn.cursor()
         rows = cur.execute("SELECT * FROM Pages WHERE site_id=? ORDER BY last_checked IS NOT NULL, last_checked, id", (site_id,)).fetchall()
         conn.close()
+        archive_failures = 0
         for n, row in enumerate(rows):
             if n and time.monotonic() - started > MAX_SITE_SECONDS:
                 logger.warning('Stopped site id=%s after %s of %s pages (over %s minutes); the next cycle goes on from there',
@@ -482,12 +483,15 @@ class SiteWatcher:
             # here, so neither wait nor reset the clock, or the live fetch below
             # waits a second full delay for nothing.
             meta = {}
-            if archivebox_available():
+            if archive_failures < 2 and archivebox_available():
                 self._maybe_sleep(site_id, crawl_delay)
                 try:
                     meta = archive_url(url)
                 except Exception as e:
                     logger.exception('archive_url failed for %s: %s', url, e)
+                # A broken or hung ArchiveBox took up to 20 minutes per page: after two
+                # failures in a row the rest of this site is fetched directly.
+                archive_failures = 0 if meta else archive_failures + 1
                 self._last_request_time[site_id] = time.time()
             # best-effort: get archived time
             archived_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
@@ -707,12 +711,22 @@ class SiteWatcher:
                 # pages and last_crawled=never.
                 logger.exception('crawl_site failed for site id=%s root=%s',
                                  s['id'], s['root_url'])
-                if self._current_page:
-                    # Counts as checked, or the page that broke the crawl comes first next time too.
-                    db.set_page_status(self._current_page, 'failed (error, see the log)')
-                cur.execute("UPDATE Sites SET status='error' WHERE id=? AND root_url=?", (s['id'], s['root_url']))
-                conn.commit()
+                conn.rollback()  # or this connection's own lock blocks the next write
+                self._note_failed_crawl(s)
         conn.close()
+
+    def _note_failed_crawl(self, site_row):
+        try:
+            conn = db.get_conn()
+            conn.execute("UPDATE Sites SET status='error' WHERE id=? AND root_url=?", (site_row['id'], site_row['root_url']))
+            conn.commit()
+            conn.close()
+            if self._current_page:
+                # Counts as checked, or the page that broke the crawl comes first next time too.
+                db.set_page_status(self._current_page, 'failed (error, see the log)')
+        except Exception:
+            # The database itself is locked or full. The other sites still get their turn.
+            logger.exception('Could not store the failure of site id=%s', site_row['id'])
 
     @staticmethod
     def _is_gone(page_row):

@@ -59,8 +59,9 @@ def archive_url(url: str, archivebox_args: Optional[list]=None) -> dict:
 
 def read_archived_html_from_meta(meta: dict, url: str) -> str:
     """Best-effort: given ArchiveBox JSON metadata, try to locate the archived HTML file and return its contents."""
-    # Common keys: 'outfile', 'out_path', 'output_path', 'path'
-    possible_keys = ['outfile', 'out_path', 'output_path', 'path', 'file', 'output']
+    # Never 'path': ArchiveBox fills it with the path of the URL, so a link to
+    # /etc/passwd on a watched site had this machine's own file stored as the page.
+    possible_keys = ['outfile', 'out_path', 'output_path', 'file', 'output']
     for k in possible_keys:
         v = meta.get(k)
         if not v:
@@ -141,7 +142,7 @@ def get_archived_html(url: str) -> (str, dict):
     if not entry:
         return '', {}
     # try common fields
-    for k in ['outfile', 'out_path', 'output_path', 'path', 'file']:
+    for k in ['outfile', 'out_path', 'output_path', 'file']:  # not 'path', see above
         v = entry.get(k)
         if v:
             p = Path(v)

@@ -49,6 +49,8 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- With ArchiveBox installed, a link such as `/etc/passwd` on a watched site could have a file of this machine stored as the page's text.
+- `run` catches up on a crawl that came due while the machine slept, and carries on after a failed or locked one.
 - A page that starts to redirect to a login form or to another watched page counts as gone, not as changed into that page.
 - robots.txt rules follow RFC 9309: the longest rule wins, and `*` and `$` work.
 - Changing the selector or the text mode no longer shows up as a change of the page.

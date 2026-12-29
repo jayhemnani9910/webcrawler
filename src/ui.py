@@ -374,7 +374,8 @@ def health():
     # basic health: DB accessible
     try:
         conn = db.get_conn()
-        conn.execute('SELECT 1').fetchone()
+        # A real table: SQLite makes a new, empty file when the database is gone.
+        conn.execute('SELECT 1 FROM Sites LIMIT 1').fetchone()
         conn.close()
         return jsonify({'status': 'ok'})
     except Exception:

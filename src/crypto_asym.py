@@ -138,8 +138,8 @@ def verify_bytes(data: bytes, sig_hex: str) -> bool:
             # key: sign_bytes falls back to it when the KMS sign fails.
             if provider.verify(key_id, data, bytes.fromhex(sig_hex) if isinstance(sig_hex, str) else sig_hex):
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning('KMS could not check a signature, so versions it signed will not verify now: %s', e)
     kp = ensure_keypair()
     if _HAS_LIBSODIUM:
         sk, vk = kp

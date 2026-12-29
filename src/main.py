@@ -215,9 +215,14 @@ def main():
             return
         # run immediately then every 2 hours
         sched = BlockingScheduler()
-        sched.add_job(job, 'interval', hours=2)
+        # A cycle that came due while the machine slept runs when it wakes up; by
+        # default one more than a second late was skipped.
+        sched.add_job(job, 'interval', hours=2, misfire_grace_time=None, coalesce=True)
         # run once now
-        job()
+        try:
+            job()
+        except Exception:
+            logging.getLogger(__name__).exception('The first crawl cycle failed; the next one is in 2 hours')
         try:
             sched.start()
         except (KeyboardInterrupt, SystemExit):

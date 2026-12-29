@@ -1,4 +1,5 @@
 """Adding, naming and removing sites; what a crawl says about each page."""
+import sqlite3
 import sys
 
 import pytest
@@ -717,3 +718,42 @@ def test_a_page_that_always_redirected_is_followed(web, monkeypatch, known):
         web[root + '/issue/%d' % n] = (200, _html('Issue %d' % n))
         crawler.SiteWatcher().run_cycle()
     assert sent == [('changed', root + '/latest')] * 2
+
+
+def test_a_broken_archivebox_is_given_up_for_the_site(web, monkeypatch):
+    root, asked = 'https://ab.example', []
+    web[root] = (200, _html('Home') + ''.join('<a href="/%d">x</a>' % i for i in range(5)))
+    for i in range(5):
+        web['%s/%d' % (root, i)] = (200, _html('Page %d' % i))
+    monkeypatch.setattr(crawler, 'archivebox_available', lambda: True)
+    monkeypatch.setattr(crawler, 'archive_url', lambda url: asked.append(url) or {})
+    _sites_crawl(root)
+    assert len(asked) == 2 and len(_all('SELECT * FROM PageVersions')) == 6
+
+
+def test_a_locked_database_does_not_end_the_cycle(web, monkeypatch):
+    sw = crawler.SiteWatcher()
+    for name in ('one', 'two'):
+        web['https://%s.example/a' % name] = (200, _html(name))
+        sw.add_site('https://%s.example/a' % name, only_page=True)
+    crawl, set_status = sw.crawl_site, db.set_page_status
+
+    def locked(*a):
+        raise sqlite3.OperationalError('database is locked')
+
+    def crawl_site(site):
+        if site['id'] == 1:
+            sw._current_page = 1
+            monkeypatch.setattr(db, 'set_page_status', locked)
+            locked()
+        monkeypatch.setattr(db, 'set_page_status', set_status)
+        return crawl(site)
+    monkeypatch.setattr(sw, 'crawl_site', crawl_site)
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions') == [('two',)]
+
+
+def test_health_fails_when_the_database_is_gone(web, monkeypatch, tmp_path):
+    assert app.test_client().get('/health').status_code == 200
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'gone.db')
+    assert app.test_client().get('/health').status_code == 500
