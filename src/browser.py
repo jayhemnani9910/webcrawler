@@ -11,7 +11,7 @@ import signal
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -138,10 +138,17 @@ class Browser:
     def _get(self, url):
         from playwright.sync_api import Error
         self._public_page = not self._is_private(url)
+        # With the login in the page's address, Chrome refuses the page's own fetch('/api').
+        typed, parts = url, urlparse(url)
+        login, _, host = parts.netloc.rpartition('@')
+        user, _, password = login.partition(':')
+        url = parts._replace(netloc=host).geturl()
         # A new one for every page: what one page's scripts keep ("3 free articles read",
         # "recently viewed") changed the text of the next.
         self._context = self._browser.new_context(user_agent=self.user_agent, accept_downloads=False,
-                                                  service_workers='block')
+                                                  service_workers='block', http_credentials={
+                                                      'username': unquote(user), 'password': unquote(password),
+                                                      'origin': '%s://%s' % (parts.scheme, host)} if login else None)
         # On the context, not the page: a script could open a window or a socket,
         # read something in this network with it and send it out.
         self._context.route('**/*', lambda route: route.abort() if self._off_limits(route.request.url) else route.continue_())
@@ -198,7 +205,7 @@ class Browser:
                 logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)
                 return r.status, headers, ''
             # Back at the address asked for, whatever route its scripts took?
-            final = url if page.url.partition('#')[0] == url.partition('#')[0] else r.url
+            final = typed if page.url.partition('#')[0] == url.partition('#')[0] else r.url
             return r.status, {**headers, FINAL_URL: final}, html
         except Error as e:
             if not self._browser.is_connected():

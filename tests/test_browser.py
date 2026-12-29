@@ -1,4 +1,5 @@
 """Sites whose pages are loaded in a headless browser."""
+import base64
 import http.server
 import threading
 import time
@@ -18,9 +19,19 @@ def js_site(tmp_path, monkeypatch):
     class Handler(http.server.BaseHTTPRequestHandler):
         data = 'Bread costs $4'
         asked, pages, errors, wait = [], {}, {}, {}
+        login, logins = None, set()
 
         def do_GET(self):
             self.asked.append(self.headers['Host'].partition(':')[0] + self.path)
+            sent = self.headers.get('Authorization')
+            if sent:
+                self.logins.add(self.headers['Host'].partition(':')[0])
+            if self.login and self.headers['Host'].startswith('127.') and sent != 'Basic ' + base64.b64encode(self.login).decode():
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="x"')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             if self.path == '/moved':
                 self.send_response(302)
                 self.send_header('Location', '/two')
@@ -250,3 +261,18 @@ def test_a_page_cannot_lie_about_its_size(js_site, monkeypatch):
         assert b.get(js_site.root + '/object')[2] == '[object Object]'
         assert b.get(js_site.root + '/text')[2] == ''
         assert 'Second page' in b.get(js_site.root + '/two')[2]
+
+
+def test_a_page_behind_a_login_loads_its_data(js_site):
+    _needs_browser()
+    js_site.login = b'Bob:p@:w'
+    js_site.pages['/text'] = (b'Plain text', 'text/plain')
+    root = js_site.root.replace('://', '://Bob:p%40:w@')
+    with browser.Browser('test') as b:
+        status, headers, html = b.get(root + '/')
+        assert status == 200 and 'Bread costs $4' in html and headers[browser.FINAL_URL] == root + '/'
+        assert 'Plain text' in b.get(root + '/text')[2]
+        assert 'Second page' in b.get(root + '/hop')[2]
+        assert js_site.logins == {'127.0.0.1'}  # not to the host it redirected to
+        assert b.get(js_site.root.replace('://', '://Bob:wrong@') + '/')[0] == 401
+        assert b.get(js_site.root + '/')[0] == 401
