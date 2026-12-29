@@ -61,7 +61,8 @@ def normalize_url(url: str, root_netloc: str) -> str:
     # Fold only "www." into the root host. Folding every subdomain gave
     # blog.example.com/about and example.com/about one normalized_url, and the
     # unique key on it dropped the second page.
-    if netloc_cmp.removeprefix('www.') == ascii_host(root_cmp).removeprefix('www.'):
+    # Nor does a login count: a page's own links do not repeat it.
+    if netloc_cmp.rpartition('@')[2].removeprefix('www.') == ascii_host(root_cmp).rpartition('@')[2].removeprefix('www.'):
         netloc = root_netloc
     return urlunparse((scheme, netloc, path.rstrip('/') or '/', '', query, ''))
 
@@ -374,8 +375,8 @@ def is_same_site(netloc: str, root_netloc: str) -> bool:
     A plain endswith() lets "notexample.com" pass against "example.com", so the
     subdomain arm needs the leading dot.
     """
-    netloc = ascii_host(netloc or '').lower()
-    root_netloc = ascii_host(root_netloc or '').lower().removeprefix('www.')
+    netloc = ascii_host(netloc or '').rpartition('@')[2]
+    root_netloc = ascii_host(root_netloc or '').rpartition('@')[2].removeprefix('www.')
     return netloc == root_netloc or netloc.endswith('.' + root_netloc)
 
 

@@ -1,10 +1,13 @@
 """Adding, naming and removing sites; what a crawl says about each page."""
+import base64
+import http.server
 import itertools
 import os
 import random
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 
@@ -1741,10 +1744,54 @@ def test_typed_pages_survive_a_correction_of_the_address(web):
 
 def test_a_login_in_the_address_keeps_its_capitals():
     assert utils.normalize_root('http://Bob:SeCret@Host.example:81/x') == 'http://Bob:SeCret@host.example:81'
-    assert utils.normalize_url('http://Bob:SeCret@Host.example/x', 'host.example').startswith('http://Bob:SeCret@')
+    assert utils.normalize_url('http://Host.example/x', 'Bob:SeCret@host.example') == 'http://Bob:SeCret@host.example/x'
     assert utils.normalize_root('http://Host.example/x') == 'http://host.example'
-    assert utils.is_site_url('http://Bob:SeCret@host.example/x', 'bob:secret@host.example')
-    assert not utils.is_site_url('http://host.example/x', 'bob:secret@host.example')
+    assert utils.is_site_url('http://host.example/x', 'bob:secret@host.example')
+    assert not utils.is_site_url('http://host.example@evil.example/x', 'bob:secret@host.example')
+
+
+def test_the_login_goes_to_the_site_itself_and_nowhere_else():
+    root = 'https://Bob:SeCret@site.example'
+    assert crawler.with_login(root, 'https://www.site.example/a?b=1') == 'https://Bob:SeCret@www.site.example/a?b=1'
+    for other in ('http://site.example/a', 'https://site.example:8443/a', 'https://sub.site.example/a', 'https://site.example.evil/a', 'https://eve:x@site.example/a'):
+        assert crawler.with_login(root, other) == other
+    assert crawler.with_login('https://site.example', 'https://site.example/a') == 'https://site.example/a'
+
+
+def test_a_site_behind_a_login_is_watched_whole(tmp_path, monkeypatch):
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            root = 'http://' + self.headers['Host']
+            page = {'/robots.txt': 'Sitemap: %s/index.xml' % root,
+                    '/index.xml': '<sitemapindex><sitemap><loc>%s/pages.xml</loc></sitemap></sitemapindex>' % root,
+                    '/pages.xml': '<urlset><url><loc>%s/c</loc></url></urlset>' % root,
+                    '/': '<p>Home</p><a href="%s/a">a</a> <a href="/b">b</a>' % root}.get(self.path, '<p>Page %s</p>' % self.path)
+            allowed = self.headers.get('Authorization') == 'Basic ' + base64.b64encode(b'Bob:pw').decode()
+            moved = self.path == '/a'
+            self.send_response(401 if not allowed else 302 if moved else 404 if 'sitemap' in self.path else 200)
+            if moved:
+                self.send_header('Location', root + '/a2')
+            self.send_header('Content-Type', 'text/html')
+            self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 's.db')
+    monkeypatch.setattr(crawler.time, 'sleep', lambda s: None)
+    db.init_db()
+    site = 'http://Bob:pw@127.0.0.1:%d' % server.server_port
+    try:
+        sw = crawler.SiteWatcher()
+        sw.add_site(site)
+        sw.run_cycle()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert sorted(_all('SELECT url, status FROM Pages')) == [(site + p, 'archived') for p in ('', '/a', '/b', '/c')]
 
 
 def test_a_host_typed_with_capitals_is_the_site_itself(web, monkeypatch):

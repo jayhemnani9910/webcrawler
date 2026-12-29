@@ -117,7 +117,7 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
     seen = set()
     found = []
     while queue and len(seen) < MAX_SITEMAPS and len(found) < MAX_SITEMAP_URLS:
-        url = queue.pop(0)
+        url = with_login(root_url, queue.pop(0))
         if url in seen:
             continue
         seen.add(url)
@@ -154,15 +154,26 @@ def leads_inside(root, url):
     return urlparse(url).hostname != urlparse(root).hostname and is_private(url) and not is_private(root)
 
 
+def with_login(root, url):
+    """url with the login the site was added with, http://user:password@host, when it is
+    on that very host: a site's own links and sitemap do not repeat it. Not from https://
+    to http://, where it could be read on the way."""
+    r, u = urlparse(root), urlparse(url)
+    login, at, host = r.netloc.rpartition('@')
+    if not at or '@' in u.netloc or u.netloc.lower().removeprefix('www.') != host.removeprefix('www.') or (r.scheme, u.scheme) == ('https', 'http'):
+        return url
+    return u._replace(netloc=login + at + u.netloc).geturl()
+
+
 def pages_to_watch(root, urls):
     """The URLs found on a site, always in the same order, the root and its scheme first:
     of two addresses for one page (http and https) the first is kept. On an https:// site
     its own http:// links, from an old sitemap say, become https://."""
-    scheme, host = urlparse(root).scheme, urlparse(root).netloc.removeprefix('www.')
+    scheme, host = urlparse(root).scheme, urlparse(root).netloc.rpartition('@')[2].removeprefix('www.')
     for u in sorted(urls, key=lambda u: (u != root, not u.startswith(scheme + ':'), u)):
         if root.startswith('https://') and u.startswith('http://') and urlparse(u).netloc.removeprefix('www.') == host:
             u = 'https' + u[4:]
-        yield u
+        yield with_login(root, u)
 
 
 def homepage_links(root, resp_headers, html):

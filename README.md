@@ -28,6 +28,8 @@ python -m src.main remove-site 1                  # delete site 1 and everything
 python -m src.main web                            # web UI on http://127.0.0.1:1212
 ```
 
+A site behind a password box can be added as `https://user:password@host`. That address is stored and shown as typed: in the database, the log, the web UI and webhooks.
+
 Data goes to `watcher.db` in the repo root. Set `WPS_DB_PATH` to put it somewhere else. `.env.example` lists every variable the code reads.
 
 To run the web UI in Docker instead:
