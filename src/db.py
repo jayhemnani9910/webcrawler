@@ -296,6 +296,14 @@ def _make_pages_unique_per_site(conn):
                     continue
                 if right != key:
                     conn.execute('UPDATE OR IGNORE Pages_new SET normalized_url=? WHERE id=?', (right, page_id))
+            # Adding https://a.com and https://a.com/menu made two sites of one, and the
+            # second never got a page. Now it would, and report every change again.
+            roots = {}
+            for site_id, root, pages in conn.execute('SELECT s.id, s.normalized_root, COUNT(p.id) FROM Sites s'
+                                                     ' LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id ORDER BY COUNT(p.id)=0, s.id').fetchall():
+                host = (root or '').partition('://')[2].removeprefix('www.')
+                if roots.setdefault(host, site_id) != site_id and not pages:
+                    conn.execute('UPDATE Sites SET active=0 WHERE id=?', (site_id,))
             conn.execute('DROP TABLE Pages')
             conn.execute('ALTER TABLE Pages_new RENAME TO Pages')
         conn.commit()

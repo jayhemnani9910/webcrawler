@@ -98,3 +98,19 @@ def test_a_subdomain_that_held_the_homepage_key_gives_it_back(old_db):
     assert _rows('SELECT id, normalized_url FROM Pages') == [(7, 'https://blog.a.example/')]
     assert db.upsert_page(1, 'https://a.example', 'https://a.example/') != 7
     assert len(_rows('SELECT id FROM PageVersions')) == 2
+
+
+def test_a_second_entry_for_one_site_is_turned_off(old_db):
+    conn = sqlite3.connect(old_db)
+    conn.execute("INSERT INTO Sites (id, root_url, normalized_root) VALUES (3, 'http://www.a.example/menu', 'http://www.a.example'),"
+                 " (4, 'https://new.example', 'https://new.example')")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    assert _rows('SELECT id, active FROM Sites ORDER BY id') == [(1, 1), (2, 1), (3, 0), (4, 1)]
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET active=1')  # the owner's choice from now on
+    conn.commit()
+    conn.close()
+    db.init_db()
+    assert _rows('SELECT COUNT(*) FROM Sites WHERE active=1') == [(4,)]

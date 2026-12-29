@@ -895,3 +895,57 @@ def test_a_giant_address_is_no_address():
     assert crawler.extract_internal_links('<a href="%s">x</a><a href="/b">b</a>' % link, 'http://t.example', 't.example') == ['http://t.example/b']
     images = ''.join('<img src="?%d">' % i for i in range(2000)) + '<img src="http://t.example/b.png">'
     assert utils.extract_image_urls(images, link) == ['http://t.example/b.png']
+
+
+def test_http_and_https_rows_of_an_old_database_are_not_gone(web, monkeypatch):
+    sent = []
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append(c['event']))
+    root, secure = 'http://two.example', 'https://two.example'
+    web[root] = (200, _html('Home'))
+    web[root + '/a'] = (200, _html('A'), secure + '/a')
+    web[secure + '/a'] = (200, _html('A'))
+    _sites_crawl(root)
+    conn = db.get_conn()
+    for u in (root + '/a', secure + '/a'):
+        conn.execute("INSERT INTO Pages (site_id, url, normalized_url, status) VALUES (1, ?, ?, 'pending')", (u, u))
+    conn.commit()
+    conn.close()
+    for _ in range(3):
+        crawler.SiteWatcher().run_cycle()
+    assert sent == [] and len(_all("SELECT id FROM Pages WHERE status='archived'")) == 3
+
+
+def test_gone_is_reported_once_through_a_robots_block(web, monkeypatch):
+    sent, rules = [], ['']
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append(c['event']))
+    monkeypatch.setattr(crawler, 'fetch_robots', lambda *a: rules[0])
+    url = 'https://rb.example/a'
+    web[url] = (200, _html('A'))
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    web[url] = (404, '')
+    for rules[0] in ('', 'User-agent: *\nDisallow: /', ''):
+        sw.run_cycle()
+    assert sent == ['gone']
+
+
+def test_settings_saved_during_a_slow_webhook_are_not_hidden(web, monkeypatch):
+    url = 'https://slow.example/a'
+    web[url] = (200, _html('A'))
+    monkeypatch.setattr(crawler, 'http_get', _with_etag(crawler.http_get))
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    web[url] = (200, _html('B'))
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: app.test_client().post(
+        '/site/1/edit', data={'active': 'on', 'css_selector': 'h1'}))
+    sw.run_cycle()
+    assert _all('SELECT css_selector FROM Sites') == [('h1',)] and _all('SELECT etag FROM Pages') == [(None,)]
+
+
+def _with_etag(get):
+    def fetch(url, **kw):
+        status, headers, body = get(url, **kw)
+        return status, {**headers, 'etag': '"%s"' % len(body)}, body
+    return fetch

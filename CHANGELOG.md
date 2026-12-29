@@ -31,6 +31,7 @@ There are no tagged releases yet.
 - Per-site ignore patterns: matching text does not count as a change.
 
 ### Changed
+- Upgrading an old database turns off a site that is a second entry for one already watched (`https://a.com` and `https://a.com/menu`). It never had pages; left on, every change would be reported twice.
 - New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.
 - New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.
 - A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.
@@ -62,7 +63,7 @@ There are no tagged releases yet.
 - Changing the selector or the text mode no longer shows up as a change of the page.
 - `run` says which sites and pages could not be read; `add-site` says when the homepage does not answer, and no longer resets the crawl delay of a site you add again.
 - A picture whose `?v=` changed is not listed as a new image.
-- Running `install_service.sh` again keeps the settings in `/etc/default/website-watcher`.
+- Running `install_service.sh` again keeps the settings in `/etc/default/website-watcher` and adds the ones an older version did not write.
 - `scripts/backup_db.sh` fails when there is no database, instead of backing up an empty one.
 - A page stuck in a script loop no longer hangs a crawl that uses the browser.
 - Pictures listed in a sitemap are not taken for pages.

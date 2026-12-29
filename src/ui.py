@@ -220,7 +220,7 @@ def site_edit(site_id):
     except Exception:
       crawl_delay = 1
     # The crawler sleeps for this long between requests; keep it within an hour.
-    crawl_delay = min(max(crawl_delay, 0), 3600)
+    crawl_delay = min(max(crawl_delay, 1), 3600)
     # A post without the field (a script written before it existed) keeps the patterns.
     ignore_patterns = request.form.get('ignore_patterns', site['ignore_patterns'])
     try:

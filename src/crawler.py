@@ -485,7 +485,8 @@ class SiteWatcher:
             ua = site_row['user_agent'] or USER_AGENT
             if not self._allowed(parser, ua, url):
                 counts['blocked'] += 1
-                db.set_page_status(page_id, 'blocked by robots.txt')
+                if not self._is_gone(row):  # or it is reported gone again after this
+                    db.set_page_status(page_id, 'blocked by robots.txt')
                 continue
             if not utils.is_site_url(url, urlparse(root).netloc) or leads_inside(root, url):
                 counts['unreadable'] += 1
@@ -682,6 +683,8 @@ class SiteWatcher:
                 notify_change({'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                                'new_version_id': new_vid, 'archived_at': archived_at,
                                'added': added, 'removed': removed, 'new_image_urls': new_images})
+            if self._settings_now(site_row) != self._settings(site_row):
+                validators = (None, None)  # edited while the webhook was slow
             db.mark_page_archived(page_id, archived_at, validators)
         return counts
 
@@ -770,7 +773,10 @@ class SiteWatcher:
             return True
         if last_ver and last_ver['read_from'] != '':
             return False
-        other = db.find_page(site_row['id'], utils.normalize_url(final_url, urlparse(site_row['normalized_root']).netloc))
+        netloc = urlparse(site_row['normalized_root']).netloc
+        if utils.same_address(final_url, url, netloc):
+            return False  # older databases can hold the http:// and https:// of a page as two
+        other = db.find_page(site_row['id'], utils.normalize_url(final_url, netloc))
         # Whatever that page's status says, it answered just now. Only one that may not
         # be read is no use as the place to watch this text.
         return bool(other and other['id'] != page_row['id'] and other['status'] != 'blocked by robots.txt')

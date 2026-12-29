@@ -42,6 +42,11 @@ WPS_ANCHOR_DIR=${WPS_ANCHOR_DIR:-$DATA_DIR/anchors}
 ARCHIVEBOX_INDEX_JSON=${ARCHIVEBOX_INDEX_JSON:-}
 PYTHONUNBUFFERED=1
 EOF
+# A file from an older version lacks these, and the service cannot write to the
+# checkout, where logs, keys and anchors go without them.
+for setting in "WPS_LOG_DIR=$DATA_DIR/logs" "WPS_KEYS_DIR=$DATA_DIR/keys" "WPS_ANCHOR_DIR=$DATA_DIR/anchors"; do
+  grep -q "^${setting%%=*}=" "$ENV_FILE" || printf '\n%s\n' "$setting" >> "$ENV_FILE"
+done
 
 # The unit ships with __BASEDIR__ and __PYTHON__ placeholders because it has to
 # point at wherever this repo was installed, which only this script knows.
@@ -50,6 +55,6 @@ cp "$TIMER_SRC" /etc/systemd/system/website-watcher.timer
 systemctl daemon-reload
 systemctl enable --now website-watcher.timer
 echo "Installed and enabled website-watcher.timer"
-echo "Settings: $ENV_FILE (kept if it was there already)"
+echo "Settings: $ENV_FILE (what was there already is kept)"
 echo "The service has its own database. Add a site to it with:"
 echo "  sudo runuser -u website-watcher -- sh -c 'cd $BASEDIR && set -a && . $ENV_FILE && $PYTHON -m src.main add-site https://example.com'"
