@@ -16,6 +16,9 @@ from src.robots import Rules
     ('Disallow: /a$', '/ab', True),
     ('Disallow: /*a*a$', '/a', True),
     ('Disallow: /caf%c3%a9', '/café', False),
+    ('Disallow: /%62%61%7a', '/baz', False),
+    ('Disallow: /%7Ejoe', '/~joe', False),
+    ('Disallow: /a%2fb', '/a/b', True),
     ('Disallow:', '/x', True),
     ('Disallow: /x # not this one', '/x', False),
 ])

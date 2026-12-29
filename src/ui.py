@@ -239,7 +239,7 @@ def site_edit(site_id):
     cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, use_browser=?, css_selector=?, ignore_patterns=? WHERE id=?',
                 (active, user_agent, crawl_delay, whole_page, use_browser, css_selector, ignore_patterns, site_id))
     if (whole_page, use_browser, css_selector) != (site['whole_page'], site['use_browser'], site['css_selector']):
-      db.read_pages_anew(cur, site_id)
+      db.read_pages_anew(cur, site)
     elif ignore_patterns != site['ignore_patterns']:
       # A change the old patterns hid must not stay hidden behind "not modified".
       cur.execute('UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?', (site_id,))

@@ -171,6 +171,12 @@ def init_db():
             cur.execute("ALTER TABLE PageVersions ADD COLUMN envelope TEXT")
         except sqlite3.OperationalError:
             pass  # another process added it first
+    if 'read_as' not in pv_cols:
+        # The site's reading_settings at the time; NULL on rows from before.
+        try:
+            cur.execute("ALTER TABLE PageVersions ADD COLUMN read_as TEXT")
+        except sqlite3.OperationalError:
+            pass  # another process added it first
     # add cultural significance and preservation metrics tables
     try:
         cur.execute("ALTER TABLE Sites ADD COLUMN cultural_significance_score REAL DEFAULT 0.0")
@@ -324,9 +330,9 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
             site_id = cur.lastrowid
         if user_agent:
             cur.execute("UPDATE Sites SET user_agent=? WHERE id=?", (user_agent, site_id))
-        now = cur.execute("SELECT css_selector, use_browser FROM Sites WHERE id=?", (site_id,)).fetchone()
+        now = cur.execute("SELECT * FROM Sites WHERE id=?", (site_id,)).fetchone()
         if (use_browser and not now['use_browser']) or (css_selector and css_selector != now['css_selector']):
-            read_pages_anew(cur, site_id)
+            read_pages_anew(cur, now)
         if use_browser:
             cur.execute("UPDATE Sites SET use_browser=1 WHERE id=?", (site_id,))
         if css_selector:
@@ -337,11 +343,24 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
         conn.close()
 
 
-def read_pages_anew(cur, site_id):
-    """After a change to how a site's pages are read. An old ETag would answer "not
-    modified"; 'pending' has the next crawl store the new text without calling it a change."""
-    cur.execute("UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?", (site_id,))
-    cur.execute("UPDATE Pages SET status='pending' WHERE site_id=? AND status='archived'", (site_id,))
+def reading_settings(site):
+    """What decides which text is taken from a site's pages, as stored in read_as.
+    Two versions read differently differ without the page having changed."""
+    return json.dumps([site['css_selector'], site['whole_page'], site['use_browser']])
+
+
+def read_pages_anew(cur, old_site):
+    """After a change to how the pages of old_site (its row from before) are read."""
+    # An old ETag would answer "not modified".
+    cur.execute("UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?", (old_site['id'],))
+    cur.execute("UPDATE PageVersions SET read_as=? WHERE site_id=? AND read_as IS NULL", (reading_settings(old_site), old_site['id']))
+
+
+def set_read_as(version_id, read_as):
+    conn = get_conn()
+    conn.execute("UPDATE PageVersions SET read_as=? WHERE id=?", (read_as, version_id))
+    conn.commit()
+    conn.close()
 
 
 def remove_site(site_id):
@@ -411,12 +430,12 @@ def forget_page(page_id):
     conn.close()
 
 
-def mark_page_archived(page_id, archived_at, validators=None, status='archived'):
+def mark_page_archived(page_id, archived_at, validators=None):
     """validators: (etag, last_modified) from the server's last 200, sent back on
     the next fetch as If-None-Match / If-Modified-Since. Pass None to keep them."""
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("UPDATE Pages SET last_archived=?, last_checked=?, status=? WHERE id=?", (archived_at, archived_at, status, page_id))
+    cur.execute("UPDATE Pages SET last_archived=?, last_checked=?, status='archived' WHERE id=?", (archived_at, archived_at, page_id))
     if validators is not None:
         cur.execute("UPDATE Pages SET etag=?, last_modified=? WHERE id=?", (*validators, page_id))
     conn.commit()
@@ -449,7 +468,7 @@ def insert_page_version(site_id, page_id, archived_at, content_text, content_has
     return vid
 
 
-def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None, envelope=None, prev_vid=None):
+def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None, envelope=None, prev_vid=None, read_as=None):
     """Store a version, its search row and, when `change` = (old_vid, added, removed,
     new_image_urls) is given, its Changes row in one transaction. Committed one by
     one, a crash after the version left it with no change, and the next crawl saw
@@ -466,6 +485,7 @@ def insert_version_with_change(site_id, page_id, archived_at, content_text, cont
             conn.rollback()
             return None
         vid = _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, envelope=envelope)
+        cur.execute('UPDATE PageVersions SET read_as=? WHERE id=?', (read_as, vid))
         if change:
             old_vid, added, removed, new_images = change
             _insert_change(cur, old_vid, vid, added, removed, new_images)

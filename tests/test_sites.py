@@ -614,3 +614,85 @@ def test_homepage_that_moved_to_another_domain_still_gives_its_links(web):
     web['https://oldname.example'] = (200, _html('Hi') + '<a href="/a">a</a>', 'https://newname.example/')
     crawler.SiteWatcher().add_site('https://oldname.example')
     assert ('https://oldname.example/a',) in _all('SELECT url FROM Pages')
+
+
+def test_a_failed_crawl_after_new_settings_does_not_invent_a_change(web):
+    url = 'https://typo.example/a'
+    page = '<p id="price">$12</p><p>Lamp</p>'
+    web[url] = (200, page)
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    client = app.test_client()
+    client.post('/site/1/edit', data={'active': 'on', 'css_selector': '#prise'})
+    sw.run_cycle()                      # matches nothing
+    client.post('/site/1/edit', data={'active': 'on', 'css_selector': '#price'})
+    for answer in ((503, ''), (404, ''), (200, page)):
+        web[url] = answer
+        sw.run_cycle()
+    assert [t for t, in _all('SELECT content_text FROM PageVersions')] == ['$12\nLamp', '$12']
+    assert _all('SELECT * FROM Changes') == []
+
+
+def test_settings_with_the_same_text_do_not_hide_the_next_change(web):
+    url = 'https://same.example/a'
+    web[url] = (200, '<p id="x">Old</p>')
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    app.test_client().post('/site/1/edit', data={'active': 'on', 'css_selector': '#x'})
+    sw.run_cycle()
+    web[url] = (200, '<p id="x">New</p>')
+    sw.run_cycle()
+    assert _all('SELECT removed_text, added_text FROM Changes') == [('Old', 'New')]
+
+
+def test_versions_from_before_settings_were_kept(web):
+    """read_as is NULL on them: a change is a change, unless the settings are edited."""
+    url = 'https://before.example/a'
+    web[url] = (200, '<p id="x">One</p><p>Rest</p>')
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    conn = db.get_conn()
+    conn.execute('UPDATE PageVersions SET read_as=NULL')
+    conn.commit()
+    conn.close()
+    app.test_client().post('/site/1/edit', data={'active': 'on', 'css_selector': '#x'})
+    sw.run_cycle()
+    assert _all('SELECT * FROM Changes') == []
+
+
+def test_a_redirect_whose_target_fails_for_once(web, monkeypatch):
+    root, sent = 'https://flaky.example', []
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append(c['event']))
+    web[root] = (200, _html('Home') + '<a href="/post">p</a><a href="/new">n</a><a href="/?p=12">q</a>')
+    web[root + '/post'], web[root + '/new'], web[root + '/?p=12'] = (200, _html('Post')), (200, _html('New')), (200, _html('Plain'))
+    _sites_crawl(root)
+    web[root + '/post'] = (200, _html('New'), root + '/new')
+    web[root + '/?p=12'] = (200, web[root][1], root + '/')
+    sw = crawler.SiteWatcher()
+    for status in (200, 503, 200, 200):
+        web[root + '/new'] = (status, _html('New'))
+        sw.run_cycle()
+    assert sent == ['gone', 'gone']
+    assert _all('SELECT * FROM Changes') == []
+
+
+def test_not_modified_after_a_redirect_is_gone_too(web, monkeypatch):
+    root = 'https://notmod.example'
+    web[root] = (200, _html('Home') + '<a href="/post">p</a>')
+    web[root + '/post'] = (200, _html('Post'))
+    _sites_crawl(root)
+    get = crawler.http_get
+    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: (304, {'x-final-url': root + '/'}, '') if url.endswith('/post') else get(url, **k))
+    crawler.SiteWatcher().run_cycle()
+    assert _all("SELECT status FROM Pages WHERE url LIKE '%post'") == [('redirects to %s/' % root,)]
+
+
+@pytest.mark.parametrize('path, login', [
+    ('/login', True), ('/wp-login.php', True), ('/users/sign_in', True), ('/en/sign-up/', True), ('/login?next=/a', True),
+    ('/login-tips', False), ('/signing', False), ('/blog/in', False)])
+def test_login_addresses(path, login):
+    from urllib.parse import urlparse
+    assert bool(crawler.LOGIN_PATH.search(urlparse(path).path)) is login

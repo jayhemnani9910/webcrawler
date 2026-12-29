@@ -116,6 +116,7 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
                     logger.warning('GET %s redirected to the private address %s, not read', url, r.url)
                     return 0, {}, ''
                 content_type = r.headers.get('content-type', '').lower()
+                r.headers[FINAL_URL] = r.url
                 if r.status_code == 304 or not _is_text_type(content_type):
                     return r.status_code, r.headers, ''
                 body = bytearray()
@@ -127,7 +128,6 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
                         logger.warning('GET %s: body over %s bytes or %s seconds, not read', url, MAX_BODY_BYTES, MAX_BODY_SECONDS)
                         return r.status_code, r.headers, ''
                 r._content = bytes(body)  # for apparent_encoding
-                r.headers[FINAL_URL] = r.url
                 charset = r.encoding if 'charset' in content_type else None
                 return r.status_code, r.headers, _decode(r._content, content_type, charset, lambda: r.apparent_encoding)
         except Exception as e:

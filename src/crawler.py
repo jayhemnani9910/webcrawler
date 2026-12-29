@@ -1,3 +1,4 @@
+import re
 import requests
 import logging
 import zlib
@@ -29,6 +30,9 @@ USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
 # The longest Crawl-delay honoured from robots.txt, same cap as the edit form.
 MAX_CRAWL_DELAY = 3600
 
+# Where a page behind a login redirects to: /login, /wp-login.php, /users/sign_in.
+LOGIN_PATH = re.compile(r'/(wp-)?(log|sign)[-_]?(in|up)(?=[./]|$)', re.I)
+
 # The longest one site may take per cycle. Sites are crawled one after another,
 # so a site with many pages and a long Crawl-delay kept all the others waiting
 # for days. The next cycle goes on with the pages checked longest ago.
@@ -50,6 +54,7 @@ def fetch_robots(root_url, user_agent=USER_AGENT):
             return None
         if r.status_code != 200:
             return ''
+        r.encoding = 'utf-8'  # always, says RFC 9309; without a charset it was read as Latin-1
         return r.text
     except Exception:
         return None
@@ -530,6 +535,10 @@ class SiteWatcher:
                     plain = content_type.startswith('text/plain')
                 elif status == 304:
                     # not modified
+                    if self._is_elsewhere(site_row, page_id, url, resp_headers.get(FINAL_URL) or url):
+                        counts['unreadable'] += 1
+                        self._page_gone(row, last_ver, 'redirects to %s' % resp_headers[FINAL_URL], archived_at)
+                        continue
                     counts['fetched'] += 1
                     db.mark_page_archived(page_id, archived_at)
                     continue
@@ -574,9 +583,6 @@ class SiteWatcher:
             if now != self._settings(site_row):
                 # Edited since: an ETag saved now would hide the new settings behind a 304.
                 validators = (None, None)
-            # A page read in a new way is not a changed page: store it, report nothing.
-            reread = row['status'] == 'pending'
-            next_status = 'archived' if now[:3] == self._settings(site_row)[:3] else 'pending'
             counts['fetched'] += 1
             h = utils.hash_text(text)
             images = utils.extract_image_urls(html, final_url)
@@ -585,8 +591,13 @@ class SiteWatcher:
             # whole. Both sides are filtered, so editing the patterns is no change.
             old_seen = utils.drop_ignored(last_ver['content_text'], ignore) if last_ver else None
             new_seen = utils.drop_ignored(text, ignore)
+            # A page read in a new way is not a changed page: store it, report nothing.
+            read_as = db.reading_settings(site_row)
+            reread = bool(last_ver and last_ver['read_as'] and last_ver['read_as'] != read_as)
             if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
-                db.mark_page_archived(page_id, archived_at, validators, next_status)
+                if last_ver['read_as'] != read_as:
+                    db.set_read_as(last_ver['id'], read_as)
+                db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
             # Sign the page, time and previous version together with the text's hash.
@@ -610,7 +621,7 @@ class SiteWatcher:
                 change = (last_ver['id'], added, removed, new_images)
             new_vid = db.insert_version_with_change(site_id, page_id, archived_at, text, h, images,
                                                     signature=signature, content_hash_chain=chain, change=change,
-                                                    envelope=record, prev_vid=last_ver['id'] if last_ver else None)
+                                                    envelope=record, prev_vid=last_ver['id'] if last_ver else None, read_as=read_as)
             if new_vid is None:
                 logger.info('Another crawl stored a version of %s first, skipping', url)
                 continue
@@ -640,7 +651,7 @@ class SiteWatcher:
                 notify_change({'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                                'new_version_id': new_vid, 'archived_at': archived_at,
                                'added': added, 'removed': removed, 'new_image_urls': new_images})
-            db.mark_page_archived(page_id, archived_at, validators, next_status)
+            db.mark_page_archived(page_id, archived_at, validators)
         return counts
 
     def run_cycle(self):
@@ -709,14 +720,14 @@ class SiteWatcher:
         """True when a redirect led to a login form or to another watched page. Its
         text was stored under the old address: a deleted post "changed" into the
         homepage, and every later edit there was reported twice."""
-        was, now = urlparse(url).path.lower(), urlparse(final_url).path.lower()
-        if was.rstrip('/') == now.rstrip('/'):
+        if final_url == url:
             return False
-        if any(x in now and x not in was for x in ('/login', '/signin', '/signup')):
+        if LOGIN_PATH.search(urlparse(final_url).path) and not LOGIN_PATH.search(urlparse(url).path):
             return True
-        norm = utils.normalize_url(final_url, urlparse(site_row['normalized_root']).netloc)
-        other = db.find_page(site_row['id'], norm)
-        return bool(other and other['id'] != page_id and other['status'] in ('archived', 'pending'))
+        other = db.find_page(site_row['id'], utils.normalize_url(final_url, urlparse(site_row['normalized_root']).netloc))
+        # Whatever that page's status says, it answered just now. Only one that may not
+        # be read is no use as the place to watch this text.
+        return bool(other and other['id'] != page_id and other['status'] != 'blocked by robots.txt')
 
     @staticmethod
     def _settings(row):

@@ -6,12 +6,16 @@ below it. Here the longest rule wins, and * and a final $ work.
 """
 import math
 import re
+import string
 from urllib.parse import quote, urlsplit
+
+UNRESERVED = string.ascii_letters + string.digits + '-._~'
 
 
 def _norm(path):
     path = quote(path, safe="%/:?#[]@!$&'()*+,;=~")
-    return re.sub('%[0-9a-f]{2}', lambda m: m.group().upper(), path, flags=re.I)
+    # %7E and ~ are the same letter; what stays encoded is compared in capitals.
+    return re.sub('%([0-9a-f]{2})', lambda m: chr(int(m[1], 16)) if chr(int(m[1], 16)) in UNRESERVED else m[0].upper(), path, flags=re.I)
 
 
 def _fits(pattern, path):
