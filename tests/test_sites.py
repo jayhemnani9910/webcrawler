@@ -893,6 +893,22 @@ def test_many_new_pages_do_not_keep_a_known_one_from_its_turn(web, monkeypatch):
     assert _all('SELECT added_text FROM Changes') == [('Price 6',)]
 
 
+def test_the_homepage_is_compared_in_every_crawl_of_a_big_site(web, monkeypatch):
+    base = 'https://ticker.example'
+    pages = [base + '/story-%s' % n for n in range(6)]
+    web.update({url: (200, 'Story') for url in pages})
+    web[base] = (200, 'News 0')
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda *a: pages)
+    sw = crawler.SiteWatcher()
+    sw.add_site(base)
+    sw.run_cycle()
+    monkeypatch.setattr(crawler, 'MAX_SITE_SECONDS', -1)  # time for one page
+    for n in (1, 2, 3):
+        web[base] = (200, 'News %s' % n)
+        sw.run_cycle()
+    assert _all('SELECT added_text FROM Changes ORDER BY id') == [('News 1',), ('News 2',), ('News 3',)]
+
+
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
     web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)
@@ -1502,8 +1518,8 @@ def test_a_bare_www_name_replaces_one_that_never_answered(web):
 
 def test_a_crawl_cut_short_says_so(web, monkeypatch, capsys):
     root = 'https://big.example'
-    web[root] = (200, _html('Home') + '<a href="/a">a</a>')
-    web[root + '/a'] = (200, _html('A'))
+    web[root] = (200, _html('Home') + '<a href="/a">a</a><a href="/b">b</a>')
+    web[root + '/a'] = web[root + '/b'] = (200, _html('A'))
     crawler.SiteWatcher().add_site(root)
     monkeypatch.setattr(crawler, 'MAX_SITE_SECONDS', -1)
     capsys.readouterr()

@@ -530,12 +530,18 @@ class SiteWatcher:
         rows = cur.execute("SELECT * FROM Pages WHERE site_id=? ORDER BY last_checked IS NOT NULL, last_checked, id", (site_id,)).fetchall()
         conn.close()
         rows = self._without_twins(rows, root)
+        root_norm = utils.normalize_url(root, urlparse(root).netloc)
+        if home:
+            # Read above already, so compared now: on a site too big for one crawl its
+            # turn came once in days, and what stood there in between was lost.
+            rows.sort(key=lambda row: row['normalized_url'] != root_norm)
         begun = datetime.now(timezone.utc).replace(tzinfo=None)
         archive_failures = 0
         site_delay = crawl_delay
         rules = {None: (parser, site_delay)}
         for n, row in enumerate(rows):
-            if n and time.monotonic() - started > MAX_SITE_SECONDS:
+            # At least one page besides the homepage, or the others never had a turn.
+            if n > bool(home) and time.monotonic() - started > MAX_SITE_SECONDS:
                 logger.warning('Stopped site id=%s after %s of %s pages (over %s minutes); the next cycle goes on from there',
                                site_id, n, len(rows), MAX_SITE_SECONDS // 60)
                 break
@@ -596,7 +602,7 @@ class SiteWatcher:
             # Only once a version exists: without one there is nothing to compare.
             etag = row['etag'] if last_ver else None
             lm = row['last_modified'] if last_ver else None
-            if home and row['normalized_url'] == utils.normalize_url(root, urlparse(root).netloc):
+            if home and row['normalized_url'] == root_norm:
                 # Already read above, for its links.
                 status, resp_headers, body = home
                 archived_at = home_read_at
