@@ -3,6 +3,7 @@ from markupsafe import Markup, escape
 from urllib.parse import quote
 from . import db, utils
 import os
+import re
 try:
   from prometheus_client import generate_latest, Counter, CollectorRegistry, CONTENT_TYPE_LATEST
   PROM_AVAILABLE = True
@@ -93,7 +94,7 @@ SITE_TMPL = _page('Site', '''
 <h1>Site {{site_name(site)}}</h1>
 <p>Last crawled: {{site.last_crawled or 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
 {% if not site.use_browser and pages|selectattr('status', 'equalto', 'no text')|list %}
-<p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.</p>
+<p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.{% if not site.whole_page %} Or they have no main article: watch the whole page then.{% endif %}</p>
 {% endif %}
 <h2>Pages</h2>
 <ul>
@@ -263,7 +264,7 @@ def site_edit(site_id):
 def _snippet_html(snippet):
   """Escape the snippet text, then turn the FTS <b> match markers back into tags."""
   html = str(escape(snippet or ''))
-  return Markup(html.replace('&lt;b&gt;', '<b>').replace('&lt;/b&gt;', '</b>'))
+  return Markup(re.sub('&lt;b&gt;(.*?)&lt;/b&gt;', r'<b>\1</b>', html, flags=re.DOTALL))  # pairs only: a page can say <b> itself
 
 
 @app.route('/search')

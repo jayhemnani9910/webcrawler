@@ -1470,3 +1470,26 @@ def test_a_full_disk_leaves_no_half_written_key(tmp_path, monkeypatch):
     assert not (tmp_path / 'sk').exists()
     first = crypto_asym.ensure_keypair()
     assert crypto_asym.ensure_keypair() == first
+
+
+def test_a_tag_written_in_a_page_does_not_make_the_results_bold(web):
+    web['https://tags.example/a'] = (200, _html('Write &lt;b&gt; for bold, versionword'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://tags.example/a', only_page=True)
+    sw.run_cycle()
+    html = app.test_client().get('/search?q=versionword').get_data(as_text=True)
+    assert html.count('<b>') == html.count('</b>') and 'versionword</b>' in html
+
+
+def test_no_text_on_a_main_article_site_names_the_whole_page(web):
+    web['https://bakery.example/a'] = (200, '<html><body></body></html>')
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://bakery.example/a', only_page=True)
+    sw.run_cycle()
+    site = app.test_client().get('/site/1').get_data
+    assert 'drawn by JavaScript' in site(as_text=True) and 'watch the whole page' not in site(as_text=True)
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET whole_page=0')
+    conn.commit()
+    conn.close()
+    assert 'watch the whole page' in app.test_client().get('/site/1').get_data(as_text=True)
