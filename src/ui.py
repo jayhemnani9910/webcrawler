@@ -49,7 +49,7 @@ def _page(title, body):
   nav a { margin-right: 1rem; }
   input[type=text], input[name=q] { width: 100%; max-width: 40rem; box-sizing: border-box; }
   textarea { width: 100%; max-width: 40rem; box-sizing: border-box; font-family: ui-monospace, monospace; }
-  input, button { font: inherit; padding: .25rem .5rem; }
+  input, button, select { font: inherit; padding: .25rem .5rem; }
   li { margin-bottom: .25rem; }
   .facets { display: flex; flex-wrap: wrap; gap: 2rem; }
 </style>
@@ -89,6 +89,12 @@ EDIT_TMPL = _page('Edit site', '''
   <label>Active: <input type="checkbox" name="active" {% if site.active %}checked{% endif %}></label><br>
   <label>User Agent: <input type="text" name="user_agent" value="{{site.user_agent or ''}}"></label><br>
   <label>Crawl Delay (seconds): <input type="number" name="crawl_delay" value="{{site.crawl_delay or 1}}"></label><br>
+  <label>Text to watch:
+  <select name="whole_page">
+    <option value="1" {% if site.whole_page %}selected{% endif %}>Whole page</option>
+    <option value="0" {% if not site.whole_page %}selected{% endif %}>Main article only</option>
+  </select></label><br>
+  <small>Main article only skips sidebars and footers, but can also skip tables and short boxes. Switching stores a new version of each page once.</small><br>
   <label>Ignore when comparing (one regular expression per line):<br>
   <textarea name="ignore_patterns" rows="5" placeholder="Last updated: .*&#10;\\d+ views">{{site.ignore_patterns or ''}}</textarea></label><br>
   <small>Matching text is left out when a page is checked for changes, so dates and counters do not count. Stored versions keep the full text.</small><br>
@@ -205,8 +211,9 @@ def site_edit(site_id):
     except ValueError as e:
       conn.close()
       return 'Not a valid regular expression: %s' % escape(str(e)), 400
-    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, ignore_patterns=? WHERE id=?',
-                (active, user_agent, crawl_delay, (ignore_patterns or '').strip() or None, site_id))
+    whole_page = 1 if request.form.get('whole_page', str(site['whole_page'])) == '1' else 0
+    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, ignore_patterns=? WHERE id=?',
+                (active, user_agent, crawl_delay, whole_page, (ignore_patterns or '').strip() or None, site_id))
     conn.commit()
     conn.close()
     return redirect(url_for('site_view', site_id=site_id))

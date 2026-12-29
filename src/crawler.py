@@ -326,6 +326,7 @@ class SiteWatcher:
             # fallback: fetch live content (less ideal)
             html = ''
             validators = None
+            plain = False
             # if ArchiveBox returned metadata dict, try to read archived HTML
             if isinstance(meta, dict) and meta:
                 try:
@@ -355,6 +356,7 @@ class SiteWatcher:
                     continue
                 if status == 200 and body:
                     html = body
+                    plain = content_type.startswith('text/plain')
                 elif status == 304:
                     # not modified
                     counts['fetched'] += 1
@@ -365,7 +367,12 @@ class SiteWatcher:
                     counts['failed'] += 1
                     continue
             try:
-                text = utils.extract_readable_text(html)
+                if not site_row['whole_page']:
+                    text = utils.extract_readable_text(html)
+                elif plain:
+                    text = '\n'.join(line.strip() for line in html.splitlines() if line.strip())
+                else:
+                    text = utils.extract_page_text(html)
             except Exception as e:
                 logger.exception('Failed to extract readable text for %s: %s', url, e)
                 counts['failed'] += 1

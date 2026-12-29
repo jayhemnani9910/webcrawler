@@ -239,10 +239,10 @@ def test_non_html_responses_are_not_stored(site):
     pdf, txt = site.root + '/menu.pdf', site.root + '/notes.txt'
     site.pages = {site.root: (200, '<html></html>'),
                   pdf: (200, '%PDF-1.7 binary junk that is not a page', 'application/pdf'),
-                  txt: (200, 'plain text notes that are worth keeping', 'text/plain; charset=utf-8')}
+                  txt: (200, 'plain text notes\n if a<b that are worth keeping', 'text/plain; charset=utf-8')}
     site.crawl()
     assert _versions(site.id, pdf) == []
-    assert len(_versions(site.id, txt)) == 1
+    assert [v['content_text'] for v in _versions(site.id, txt)] == ['plain text notes\nif a<b that are worth keeping']
 
 
 def test_failed_change_write_leaves_no_half_stored_version(site):
@@ -377,3 +377,31 @@ def test_a_broken_ignore_pattern_does_not_stop_the_crawl(site):
     _set_ignore(site.id, '(')
     site.crawl()
     assert len(_versions(site.id, a)) == 1
+
+
+def test_a_price_table_beside_a_sidebar_is_watched(site):
+    """The main-article extractor kept "Closed on Monday" and dropped the table,
+    so the price could change without a trace."""
+    a = site.root + '/prices'
+    html = ('<html><body><nav>Home</nav><table><tr><td>Bread</td><td>$%d</td></tr></table>'
+            '<div class="sidebar">Closed on Monday</div><script>var x</script></body></html>')
+    site.pages = {site.root: (200, '<html></html>'), a: (200, html % 4)}
+    site.crawl()
+    assert _versions(site.id, a)[0]['content_text'] == 'Bread $4\nClosed on Monday'
+    site.pages[a] = (200, html % 6)
+    site.crawl()
+    assert [(c['added_text'], c['removed_text']) for c in _changes(site.id)] == [('Bread $6', 'Bread $4')]
+
+
+def test_main_article_mode_still_works(site):
+    a = site.root + '/a'
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET whole_page=0 WHERE id=?', (site.id,))
+    conn.commit()
+    conn.close()
+    site.pages = {site.root: (200, '<html></html>'),
+                  a: (200, '<html><body><div class="sidebar">Side note</div><article><p>%s</p></article></body></html>'
+                      % ('A long enough main article, with commas, to win. ' * 10))}
+    site.crawl()
+    text = _versions(site.id, a)[0]['content_text']
+    assert 'main article' in text and 'Side note' not in text

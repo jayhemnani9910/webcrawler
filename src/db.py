@@ -96,6 +96,13 @@ def init_db():
             cur.execute("ALTER TABLE Sites ADD COLUMN ignore_patterns TEXT")
         except sqlite3.OperationalError:
             pass  # another process added it first
+    if 'whole_page' not in cols:
+        # 0 for sites added before it existed: switching their text would show up
+        # as a change on every page. add_site sets it for new ones.
+        try:
+            cur.execute("ALTER TABLE Sites ADD COLUMN whole_page INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # another process added it first
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
     for col in ('etag', 'last_modified'):
         if col not in page_cols:
@@ -258,7 +265,7 @@ def _make_pages_unique_per_site(conn):
 def add_site(root_url, normalized_root, user_agent=None):
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("INSERT OR IGNORE INTO Sites (root_url, normalized_root, active, status) VALUES (?, ?, 1, 'ok')",
+    cur.execute("INSERT OR IGNORE INTO Sites (root_url, normalized_root, active, status, whole_page) VALUES (?, ?, 1, 'ok', 1)",
                 (root_url, normalized_root))
     conn.commit()
     site_id = cur.execute("SELECT id FROM Sites WHERE root_url=?", (root_url,)).fetchone()[0]

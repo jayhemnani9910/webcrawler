@@ -2,7 +2,7 @@ import difflib
 import re
 from urllib.parse import urlparse, urljoin, urlunparse, parse_qsl, urlencode
 import hashlib
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 from readability import Document
 
 TRACKING_PARAMS = re.compile(r'^(utm_|fbclid$|gclid$)', re.I)
@@ -49,6 +49,42 @@ def extract_readable_text(html: str) -> str:
         text = soup.get_text('\n')
         text = '\n'.join([line.strip() for line in text.splitlines() if line.strip()])
         return text
+
+# Tags that start a new line on screen. Everything else, table cells included,
+# stays on the line it is in, so a change reads "Bread $6" and not just "$6".
+BLOCK_TAGS = {'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt',
+              'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'legend',
+              'li', 'main', 'ol', 'option', 'p', 'pre', 'section', 'summary', 'table', 'tr', 'ul'}
+UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
+
+
+def extract_page_text(html: str) -> str:
+    """All the text a visitor sees, menus aside, one line per block or table row.
+
+    extract_readable_text keeps only the main article and can drop a price table
+    or an opening-hours box whole, so a change there was never noticed."""
+    out = []
+    # A stack, not recursion: broken pages nest deeper than Python allows. Strings
+    # on it are separators to write once the tag before them is done.
+    stack = [(BeautifulSoup(html, 'lxml'), False)]
+    while stack:
+        node, in_pre = stack.pop()
+        if type(node) is NavigableString:
+            # Line breaks in the source are only spaces on screen, except in <pre>.
+            out.append(node if in_pre else re.sub(r'\s+', ' ', node))
+        elif type(node) is str:
+            out.append(node)
+        elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS:
+            if node.name in BLOCK_TAGS:
+                out.append('\n')
+                stack.append(('\n', False))
+            elif node.name in ('td', 'th'):
+                stack.append((' ', False))
+            inside = in_pre or node.name == 'pre'
+            stack.extend((child, inside) for child in reversed(node.contents))
+    lines = (' '.join(line.split()) for line in ''.join(out).splitlines())
+    return '\n'.join(line for line in lines if line)
+
 
 def compile_ignore_patterns(patterns: str) -> list:
     """One regular expression per line; blank lines are skipped. Raises

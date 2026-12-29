@@ -19,3 +19,17 @@ def test_normalize_url_folds_www_and_drops_tracking():
 def test_is_same_site_needs_a_dot_boundary():
     assert utils.is_same_site('blog.example.com', 'example.com')
     assert not utils.is_same_site('notexample.com', 'example.com')
+
+
+def test_page_text_has_one_line_per_block():
+    html = """<html><head><title>T</title><style>x{}</style></head><body><nav>Home</nav><!-- note -->
+      <p>Open <b>every</b>
+         day<br>Closed 1.<i>5</i> h</p><table><tr><th>Item</th><th>Price</th></tr><tr><td>Bread</td><td>$4</td></tr></table>
+      <ul><li>one<li>two</ul><pre>a
+  b</pre><script>var x</script><noscript>Turn on JavaScript</noscript></body></html>"""
+    assert utils.extract_page_text(html).splitlines() == [
+        'Open every day', 'Closed 1.5 h', 'Item Price', 'Bread $4', 'one', 'two', 'a', 'b']
+
+
+def test_page_text_of_an_empty_shell_is_empty():
+    assert utils.extract_page_text('<html><body><div id="root"></div><script>x</script></body></html>') == ''
