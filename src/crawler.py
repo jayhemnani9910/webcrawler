@@ -22,7 +22,7 @@ from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
 from .http_client import get as http_get
-from . import crypto_asym, envelope
+from . import browser, crypto_asym, envelope
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
 
@@ -196,13 +196,13 @@ class SiteWatcher:
         conn.close()
         return row['user_agent'] if row and row['user_agent'] else None
 
-    def add_site(self, url, user_agent=None, only_page=False, css_selector=None):
+    def add_site(self, url, user_agent=None, only_page=False, css_selector=None, use_browser=False):
         """Start watching a site, or with only_page just that one page. Raises
         ValueError when url is not a web address or css_selector not a selector."""
         css_selector = utils.check_selector(css_selector)
         url = utils.clean_site_url(url)
         root = utils.normalize_root(url)
-        site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page, css_selector=css_selector)
+        site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page, css_selector=css_selector, use_browser=use_browser)
         logger.info('Added site %s as id=%s', url if only_page else root, site_id)
         if only_page:
             db.upsert_page(site_id, url, utils.normalize_url(url, urlparse(root).netloc))
@@ -256,6 +256,25 @@ class SiteWatcher:
         return site_id
 
     def crawl_site(self, site_row):
+        """Crawl one site, in a browser when the site is set to. See _crawl_pages."""
+        ua = site_row['user_agent'] or USER_AGENT
+        if not site_row['use_browser']:
+            return self._crawl_pages(site_row, lambda url, **kw: http_get(url, headers={'User-Agent': ua}, retries=2, **kw))
+        try:
+            with browser.Browser(ua) as b:
+                # No conditional request: the page's HTML can be the same while the
+                # data its scripts load is not.
+                return self._crawl_pages(site_row, lambda url, **kw: b.get(url))
+        except browser.BrowserMissing as e:
+            logger.error('Site id=%s needs a browser: %s', site_row['id'], e)
+            conn = db.get_conn()
+            pages = conn.execute('SELECT id FROM Pages WHERE site_id=?', (site_row['id'],)).fetchall()
+            conn.close()
+            for page in pages:
+                db.set_page_status(page['id'], 'failed (%s)' % e)
+            return {'fetched': 0, 'failed': len(pages) or 1}
+
+    def _crawl_pages(self, site_row, fetch):
         """Crawl one site. Returns page counts: 'fetched' (read, changed or not),
         'failed' (no usable answer), 'unreadable' (gone, or no text on it) and
         'blocked' (disallowed by robots.txt)."""
@@ -307,7 +326,7 @@ class SiteWatcher:
                 # A disallowed homepage only hides its links; other pages may be allowed.
                 if self._allowed(parser, ua, root):
                     self._maybe_sleep(site_id, crawl_delay)
-                    home = status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
+                    home = status, resp_headers, body = fetch(root)
                     self._last_request_time[site_id] = time.time()
                     if status == 200 and body:
                         candidates.update(extract_internal_links(body, root, urlparse(root).netloc, limit=30))
@@ -377,7 +396,7 @@ class SiteWatcher:
                     status, resp_headers, body = home
                 else:
                     self._maybe_sleep(site_id, crawl_delay)
-                    status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, etag=etag, last_modified=lm, retries=2)
+                    status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
                     self._last_request_time[site_id] = time.time()
                 if status == 200:
                     validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))

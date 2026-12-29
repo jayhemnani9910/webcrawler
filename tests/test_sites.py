@@ -115,7 +115,8 @@ def test_a_dead_link_does_not_make_a_site_partial(web, monkeypatch, capsys):
     assert dict(_all('SELECT url, status FROM Pages')) == {
         root: 'archived', root + '/dead': 'gone (404)', root + '/shell': 'no text', root + '/secret': 'blocked by robots.txt'}
     assert len(_all('SELECT * FROM PageVersions')) == 1  # no blank version of /shell
-    assert 'gone (404)' in app.test_client().get('/site/%d' % site_id).get_data(as_text=True)
+    body = app.test_client().get('/site/%d' % site_id).get_data(as_text=True)
+    assert 'gone (404)' in body and 'Load this site in a browser' in body
     _cli(monkeypatch, 'status')
     assert '1 gone (404)' in capsys.readouterr().out
     # It comes back: read and stored like any other page.

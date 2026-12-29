@@ -16,7 +16,8 @@ Endpoints
 /site/<id>/edit (GET, POST)
 - Web UI: view/edit a site's active flag, user agent, crawl delay, text to watch
   (`whole_page`: 1 whole page, 0 main article only; `css_selector`: only the
-  matching parts, a bad one gets a 400) and ignore patterns
+  matching parts, a bad one gets a 400), how pages are loaded (`use_browser`: 0
+  plain requests, 1 headless browser) and ignore patterns
   (`ignore_patterns`: regular expressions, one per line; a bad one gets a 400, and
   leaving the field out keeps the saved ones). POST mutates
   the Sites table. No authentication, but a POST whose Origin (or Referer) names

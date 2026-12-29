@@ -76,6 +76,9 @@ INDEX_TMPL = _page('Watched sites', '''
 SITE_TMPL = _page('Site', '''
 <h1>Site {{site_name(site)}}</h1>
 <p>Last crawled: {{site.last_crawled or 'never'}} — status: {{site.status or 'ok'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
+{% if not site.use_browser and pages|selectattr('status', 'equalto', 'no text')|list %}
+<p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.</p>
+{% endif %}
 <h2>Pages</h2>
 <ul>
 {% for p in pages %}
@@ -97,6 +100,12 @@ EDIT_TMPL = _page('Edit site', '''
     <option value="0" {% if not site.whole_page %}selected{% endif %}>Main article only</option>
   </select></label><br>
   <small>Main article only skips sidebars and footers, but can also skip tables and short boxes. Switching stores a new version of each page once.</small><br>
+  <label>Load pages with:
+  <select name="use_browser">
+    <option value="0" {% if not site.use_browser %}selected{% endif %}>Plain requests</option>
+    <option value="1" {% if site.use_browser %}selected{% endif %}>A headless browser</option>
+  </select></label><br>
+  <small>A browser is slower and needs playwright installed. Use it when pages show "no text" because JavaScript draws them.</small><br>
   <label>Only this part of the page (CSS selector): <input type="text" name="css_selector" value="{{site.css_selector or ''}}" placeholder="#price, .opening-hours"></label><br>
   <small>Leave empty for the text chosen above. A page without a match says so on the site page and stores nothing.</small><br>
   <label>Ignore when comparing (one regular expression per line):<br>
@@ -221,8 +230,9 @@ def site_edit(site_id):
       conn.close()
       return 'Not a valid CSS selector: %s' % escape(str(e)), 400
     whole_page = 1 if request.form.get('whole_page', str(site['whole_page'])) == '1' else 0
-    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, css_selector=?, ignore_patterns=? WHERE id=?',
-                (active, user_agent, crawl_delay, whole_page, css_selector, (ignore_patterns or '').strip() or None, site_id))
+    use_browser = 1 if request.form.get('use_browser', str(site['use_browser'])) == '1' else 0
+    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, use_browser=?, css_selector=?, ignore_patterns=? WHERE id=?',
+                (active, user_agent, crawl_delay, whole_page, use_browser, css_selector, (ignore_patterns or '').strip() or None, site_id))
     conn.commit()
     conn.close()
     return redirect(url_for('site_view', site_id=site_id))

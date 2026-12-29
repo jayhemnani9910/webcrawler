@@ -20,7 +20,7 @@ def _is_text_type(content_type: str) -> bool:
     return not content_type or 'html' in content_type or 'xml' in content_type or content_type.startswith('text/')
 
 
-def _is_private(url: str) -> bool:
+def is_private(url: str) -> bool:
     """True when url's host is, or resolves to, an address off the public internet."""
     try:
         infos = socket.getaddrinfo(urlparse(url).hostname, None)
@@ -34,7 +34,7 @@ def _leads_inside(r) -> bool:
     the answer (a router page, cloud credentials) must not end up in the search
     index. A private site you chose to watch may redirect as it likes."""
     hops = [h.url for h in r.history] + [r.url]
-    return len(hops) > 1 and not _is_private(hops[0]) and any(_is_private(u) for u in hops[1:])
+    return len(hops) > 1 and not is_private(hops[0]) and any(is_private(u) for u in hops[1:])
 
 
 def _retry_wait(r, attempt: int) -> float:
