@@ -42,9 +42,15 @@ def ensure_keypair(key_id: str = None):
         if not sk_path.exists():
             logger.warning('No signing key at %s, made a new one. Versions signed with another key will not verify.', sk_path)
             # Whole or not at all: a full disk left an empty file, and no version was stored after that.
-            part = sk_path.with_suffix('.part')
+            part = sk_path.with_suffix('.%d.part' % os.getpid())
             part.write_text(SigningKey.generate().encode(encoder=HexEncoder).decode('utf-8'))
-            os.replace(part, sk_path)
+            try:
+                os.link(part, sk_path)  # never over the key another process has just made
+                part.unlink()
+            except FileExistsError:
+                part.unlink()
+            except OSError:  # no links on this file system
+                os.replace(part, sk_path)
         os.chmod(sk_path, 0o600)
         sk = SigningKey(sk_path.read_text().strip(), encoder=HexEncoder)
         vk = sk.verify_key

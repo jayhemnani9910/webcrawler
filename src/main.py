@@ -258,7 +258,9 @@ def main():
                 job()
             except Exception:
                 logging.getLogger(__name__).exception('The crawl cycle failed; the next one is in 2 hours')
-            wait_until(start + CYCLE_SECONDS)
+            # After a cycle that took longer than that, the next full turn: never without a break.
+            turns = max(0, time.time() - start) // CYCLE_SECONDS + 1
+            wait_until(start + turns * CYCLE_SECONDS)
 
 if __name__ == '__main__':
     try:

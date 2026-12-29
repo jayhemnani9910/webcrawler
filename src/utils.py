@@ -192,12 +192,14 @@ def compile_ignore_patterns(patterns: str) -> list:
 
 def was_misread(old: str, new: str) -> bool:
     """True when old is exactly new with some letters misread, as older versions did on
-    some pages: UTF-8 taken for a West European set, "£5" stored as "Â£5"."""
+    some pages: UTF-8 taken for a West European set, "£5" stored as "Â£5", or
+    Windows-1252 for Latin-1, "€" stored as a control character."""
     old, new = (''.join(text.split()) for text in (old, new))
     forms, at = {}, 0
     for c in new:
         if c not in forms:
             wrong = {c.encode('utf-8', 'replace').decode(enc, how) for enc in ('latin-1', 'cp1252', 'mac_roman') for how in ('replace', 'ignore')}
+            wrong.add(c.encode('cp1252', 'ignore').decode('latin-1'))
             wrong = {''.join(w.split()) for w in wrong}
             wrong |= {re.sub('[\x80-\x9f]', '', w) for w in wrong}
             forms[c] = [c] if c.isascii() else [*sorted(wrong - {''}, key=len, reverse=True), c]
@@ -218,7 +220,7 @@ def drop_ignored(text: str, compiled: list) -> str:
     if not compiled:
         return text
     # Not in endless lines: "\d+ views" took a minute on 200,000 digits in one.
-    parts = re.split(r'^(.{%d,})$' % MAX_IGNORE_LINE, text, flags=re.MULTILINE)
+    parts = re.split(r'^(.{%d,})$' % (MAX_IGNORE_LINE + 1), text, flags=re.MULTILINE)
     for rx in compiled:
         parts[::2] = [rx.sub('', part) for part in parts[::2]]
     text = ''.join(parts)

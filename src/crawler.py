@@ -505,7 +505,8 @@ class SiteWatcher:
         conn.close()
         rows = self._without_twins(rows, root)
         archive_failures = 0
-        rules = {host: parser}
+        site_delay = crawl_delay
+        rules = {None: (parser, site_delay)}
         for n, row in enumerate(rows):
             if n and time.monotonic() - started > MAX_SITE_SECONDS:
                 logger.warning('Stopped site id=%s after %s of %s pages (over %s minutes); the next cycle goes on from there',
@@ -527,10 +528,19 @@ class SiteWatcher:
             # check robots for this specific url; help.example.com has rules of its own
             ua = site_row['user_agent'] or USER_AGENT
             origin = '%s://%s' % urlparse(url)[:2]
-            page_host = urlparse(url).netloc.removeprefix('www.')
-            if page_host not in rules:
-                rules[page_host] = robots.Rules(fetch_robots(origin, ua))
-            if not self._allowed(rules[page_host], ua, url):
+            if urlparse(url).netloc.removeprefix('www.') == host:
+                origin = None  # the site itself
+            if origin not in rules:
+                text = fetch_robots(origin, ua)
+                other = None if text is None else robots.Rules(text)
+                rules[origin] = other, max(site_delay, other and robots_crawl_delay(other, ua) or 0)
+            page_rules, crawl_delay = rules[origin]
+            if origin and page_rules is None:
+                # Busy or broken, which is not "no rules".
+                counts['failed'] += 1
+                db.set_page_status(page_id, 'failed (robots.txt could not be read)')
+                continue
+            if not self._allowed(page_rules, ua, url):
                 counts['blocked'] += 1
                 db.set_page_status(page_id, 'blocked by robots.txt')
                 continue

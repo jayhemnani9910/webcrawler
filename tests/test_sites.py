@@ -1405,12 +1405,19 @@ def test_only_misread_letters_count_as_misread(text):
     assert not utils.was_misread(text, text)
 
 
+def test_windows_1252_read_as_latin_1_is_misread():
+    text = 'Bread “fresh” – only €5'
+    assert utils.was_misread(text.encode('cp1252').decode('latin-1'), text)
+    assert not utils.was_misread(text, text.replace('€', ''))
+
+
 def test_edits_that_only_change_other_letters_are_not_misread():
     for old, new in [('Открыто в субботу', 'Открыто в воскресенье'), ('Нет в наличии, 100', 'Есть, 100'), ('стоит 5½ рублей', 'стоит 5 рублей'),
                      ('£5½', '£5'), ('Café', 'Cafè'), ('Café Â£5', 'Cafés £5'), ('5 €', '5 £')]:
         assert not utils.was_misread(old, new)
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='ru_maxrss counts in other units elsewhere')
 def test_a_sitemap_full_of_namespaces_stays_small(tmp_path):
     # In a process of its own: the memory lxml takes is not Python's to count.
     code = '''
@@ -1435,6 +1442,8 @@ def test_ignore_patterns_do_not_hang_on_endless_lines():
     text = 'Updated now\n12 views\n%s\nUpdated then\nPrice 5' % ('1' * 300_000)
     assert utils.drop_ignored(text, ignore) == '1' * 300_000 + '\nPrice 5'
     assert time.time() - start < 10
+    for spaces, kept in ((utils.MAX_IGNORE_LINE - 7, ''), (utils.MAX_IGNORE_LINE - 6, '7 views')):
+        assert utils.drop_ignored('x' * spaces + '7 views', ignore) == 'x' * spaces + kept
 
 
 def test_no_other_website_can_frame_the_pages():
@@ -1633,6 +1642,23 @@ def test_a_subdomain_has_rules_of_its_own(web, monkeypatch):
     assert asked == ['https://co.example', 'https://help.co.example']
 
 
+def test_a_subdomain_is_not_read_without_its_rules_and_at_its_own_pace(web, monkeypatch):
+    answer = {'https://help.co.example': 'User-agent: *\nCrawl-delay: 40'}
+    monkeypatch.setattr(crawler, 'fetch_robots', lambda origin, ua=None: answer.get(origin, ''))
+    web['https://co.example'] = (200, _html('Home') + '<a href="https://help.co.example/a">a</a><a href="/b">b</a>')
+    web['https://help.co.example/a'], web['https://co.example/b'] = (200, _html('A')), (200, _html('B'))
+    sw, delays = crawler.SiteWatcher(), []
+    monkeypatch.setattr(sw, '_maybe_sleep', lambda host, delay: delays.append(delay))
+    sw.add_site('https://co.example')
+    sw.run_cycle()
+    assert sorted(delays[-3:]) == [1, 1, 40]
+    answer['https://help.co.example'] = None  # 503
+    web['https://help.co.example/a'] = (200, _html('Changed'))
+    sw.run_cycle()
+    assert _all("SELECT status FROM Pages WHERE url LIKE '%help%'") == [('failed (robots.txt could not be read)',)]
+    assert _all('SELECT COUNT(*) FROM Changes') == [(0,)]
+
+
 def test_search_filters_add_up(web):
     for name in 'ab':
         web['https://%s.example/x' % name] = (200, _html('commonword'))
@@ -1670,3 +1696,29 @@ def test_run_says_when_there_is_nothing_to_watch(web, monkeypatch, capsys):
     crawler.SiteWatcher().add_site('https://a.example')
     main_module.main()
     assert 'No site' not in capsys.readouterr().out
+
+
+def test_a_cycle_over_two_hours_is_followed_by_a_break(monkeypatch):
+    now, starts = [0.0], []
+
+    def cycle(self):
+        starts.append(now[0])
+        now[0] += 7800  # 2 h 10 min
+        if len(starts) == 3:
+            raise KeyboardInterrupt
+        return False
+    monkeypatch.setattr(crawler.SiteWatcher, 'run_cycle', cycle)
+    monkeypatch.setattr(main_module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(main_module.time, 'sleep', lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(sys, 'argv', ['x', 'run'])
+    with pytest.raises(KeyboardInterrupt):
+        main_module.main()
+    assert starts == [0, 4 * 3600, 8 * 3600]
+
+
+def test_two_first_starts_share_one_key(tmp_path):
+    code = 'from src import crypto_asym; print(crypto_asym.ensure_keypair()[1].encode().hex())'
+    env = {**os.environ, 'WPS_KEY_DIR': str(tmp_path / 'k')}
+    runs = [subprocess.Popen([sys.executable, '-c', code], env=env, stdout=subprocess.PIPE, text=True) for _ in range(6)]
+    assert len({r.communicate(timeout=60)[0] for r in runs}) == 1 and all(r.returncode == 0 for r in runs)
+    assert sorted(p.name for p in (tmp_path / 'k').iterdir()) == ['ed25519_sk.hex', 'ed25519_vk.hex']
