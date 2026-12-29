@@ -31,7 +31,7 @@ There are no tagged releases yet.
 - Per-site ignore patterns: matching text does not count as a change.
 
 ### Changed
-- Upgrading an old database turns off a site that is a second entry for one already watched (`https://a.com` and `https://a.com/menu`). It never had pages; left on, every change would be reported twice.
+- Upgrading an old database merges two entries for one site (`https://a.com` and `https://a.com/menu`): the first gets the pages and versions of the second, which is turned off. Left alone, every change would be reported twice.
 - New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.
 - New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.
 - A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.

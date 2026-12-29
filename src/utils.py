@@ -282,14 +282,15 @@ def compute_diff(old_text: str, new_text: str) -> (str, str):
         if shortest:
             return '\n'.join(shortest[0]), '\n'.join(shortest[1])
     gone, came = Counter(old_lines), Counter(new_lines)
-    if len(old_lines) + len(new_lines) > MAX_DIFF_LINES or sum(n * came[line] for line, n in gone.items()) > MAX_DIFF_PAIRS:
+    repeats = sum(n * came[line] for line, n in gone.items()) > MAX_DIFF_PAIRS
+    if len(old_lines) + len(new_lines) > MAX_DIFF_LINES or (repeats and gone != came):
         # difflib took a minute on a price list of 8,000 rows. Comparing counts of
         # each line gives the same answer, except that a moved line is not shown.
         gone, came = gone - came, came - gone
         return '\n'.join(_take(new_lines, came)), '\n'.join(_take(old_lines, gone))
     added = []
     removed = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=repeats).get_opcodes():
         if tag != 'equal':
             removed += old_lines[i1:i2]
             added += new_lines[j1:j2]

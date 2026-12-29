@@ -104,15 +104,22 @@ def test_a_second_entry_for_one_site_is_turned_off(old_db):
     conn = sqlite3.connect(old_db)
     conn.execute("INSERT INTO Sites (id, root_url, normalized_root) VALUES (3, 'http://www.a.example/menu', 'http://www.a.example'),"
                  " (4, 'https://new.example', 'https://new.example'),"
-                 " (5, 'http://b.example', 'b.example'), (6, 'http://c.example', 'c.example'), (7, 'http://d.example', NULL), (8, 'http://e.example', NULL)")
+                 " (5, 'http://b.example', 'b.example'), (6, 'http://c.example', 'c.example'), (7, 'http://d.example', NULL), (8, 'e.example', 'https://'),"
+                 " (9, 'https://off.example', 'https://off.example'), (10, 'https://off.example/menu', 'https://off.example')")
+    conn.execute("UPDATE Sites SET active=0 WHERE id=9")
+    conn.execute("INSERT INTO Pages (id, site_id, url, normalized_url) VALUES (20, 3, 'http://a.example/menu', 'http://a.example/menu'),"
+                 " (21, 8, 'https://', 'https:///'), (22, 9, 'https://off.example/', 'https://off.example/')")
+    conn.execute("INSERT INTO PageVersions (id, site_id, page_id, content_text) VALUES (30, 3, 20, 'menu')")
     conn.commit()
     conn.close()
     db.init_db()
-    assert _rows('SELECT normalized_root FROM Sites WHERE id IN (5, 7)') == [('http://b.example',), ('http://d.example',)]
-    assert _rows('SELECT id, active FROM Sites ORDER BY id') == [(1, 1), (2, 1), (3, 0), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1)]
+    assert _rows('SELECT normalized_root FROM Sites WHERE id IN (5, 7, 8)') == [('http://b.example',), ('http://d.example',), ('https://e.example',)]
+    assert _rows('SELECT id, site_id FROM Pages ORDER BY id') == [(7, 1), (9, 1), (20, 1), (22, 9)]
+    assert _rows('SELECT site_id FROM PageVersions WHERE id=30') == [(1,)]
+    assert _rows('SELECT id, active FROM Sites ORDER BY id') == [(1, 1), (2, 1), (3, 0), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 0), (10, 1)]
     conn = db.get_conn()
     conn.execute('UPDATE Sites SET active=1')  # the owner's choice from now on
     conn.commit()
     conn.close()
     db.init_db()
-    assert _rows('SELECT COUNT(*) FROM Sites WHERE active=1') == [(8,)]
+    assert _rows('SELECT COUNT(*) FROM Sites WHERE active=1') == [(10,)]

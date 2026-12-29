@@ -272,14 +272,29 @@ def _pages_unique_on_url_alone(conn):
 
 
 def _complete_roots(conn):
-    """The first versions stored "example.com" without its http://, and such a site
-    was never crawled."""
-    for site_id, url in conn.execute("SELECT id, root_url FROM Sites WHERE normalized_root IS NULL OR normalized_root NOT LIKE '%://%'").fetchall():
+    """"example.com" typed without its http:// was stored as "example.com" or as a bare
+    "https://", and such a site was never crawled."""
+    for site_id, url in conn.execute("SELECT id, root_url FROM Sites WHERE normalized_root IS NULL OR normalized_root NOT LIKE '%://_%'").fetchall():
         try:
             conn.execute('UPDATE Sites SET normalized_root=? WHERE id=?', (utils.normalize_root(utils.clean_site_url(url or '')), site_id))
+            conn.execute("DELETE FROM Pages WHERE site_id=? AND url NOT LIKE '%://_%' AND id NOT IN (SELECT page_id FROM PageVersions)", (site_id,))
         except ValueError:
             pass  # no address to repair it from
     conn.commit()
+
+
+def _merge_double_sites(conn):
+    """Adding https://a.com and https://a.com/menu made two sites of one. Each page
+    belonged to only one of them; from here on both would watch, and report, all of
+    them. The first gets the pages of the other, which is turned off."""
+    first = {}
+    for site_id, root in conn.execute('SELECT s.id, s.normalized_root FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id'
+                                      ' WHERE s.active=1 GROUP BY s.id ORDER BY COUNT(p.id)=0, s.id').fetchall():
+        host = (root or '').rpartition('://')[2].removeprefix('www.')
+        if host and first.setdefault(host, site_id) != site_id:
+            conn.execute('UPDATE Pages SET site_id=? WHERE site_id=?', (first[host], site_id))
+            conn.execute('UPDATE PageVersions SET site_id=? WHERE site_id=?', (first[host], site_id))
+            conn.execute('UPDATE Sites SET active=0 WHERE id=?', (site_id,))
 
 
 def _make_pages_unique_per_site(conn):
@@ -296,6 +311,7 @@ def _make_pages_unique_per_site(conn):
         conn.execute('BEGIN IMMEDIATE')
         # Another process may have rebuilt it while this one waited for the lock.
         if _pages_unique_on_url_alone(conn):
+            _merge_double_sites(conn)
             cols = 'id, site_id, url, normalized_url, status, last_archived, etag, last_modified, last_checked'
             conn.execute("""CREATE TABLE Pages_new (
                 id INTEGER PRIMARY KEY,
@@ -321,14 +337,6 @@ def _make_pages_unique_per_site(conn):
                     continue
                 if right != key:
                     conn.execute('UPDATE OR IGNORE Pages_new SET normalized_url=? WHERE id=?', (right, page_id))
-            # Adding https://a.com and https://a.com/menu made two sites of one, and the
-            # second never got a page. Now it would, and report every change again.
-            roots = {}
-            for site_id, root, pages in conn.execute('SELECT s.id, s.normalized_root, COUNT(p.id) FROM Sites s'
-                                                     ' LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id ORDER BY COUNT(p.id)=0, s.id').fetchall():
-                host = (root or '').rpartition('://')[2].removeprefix('www.')
-                if host and roots.setdefault(host, site_id) != site_id and not pages:
-                    conn.execute('UPDATE Sites SET active=0 WHERE id=?', (site_id,))
             conn.execute('DROP TABLE Pages')
             conn.execute('ALTER TABLE Pages_new RENAME TO Pages')
         conn.commit()
@@ -340,10 +348,11 @@ def _make_pages_unique_per_site(conn):
 
 
 def _respell_page_keys(conn):
-    """Keys from before normalize_url wrote %c3%a9 and é as %C3%A9."""
+    """Keys from before normalize_url wrote %c3%a9 and é as %C3%A9, and kept ?tag=%EA."""
     odd = conn.execute("SELECT p.id, p.url, s.normalized_root FROM Pages p JOIN Sites s ON s.id=p.site_id"
                        " WHERE p.normalized_url GLOB '*%[0-9a-f][a-f]*' OR p.normalized_url GLOB '*%[a-f][0-9]*'"
-                       " OR p.normalized_url GLOB '*[^!-~]*'").fetchall()
+                       " OR p.normalized_url GLOB '*[^!-~]*'"
+                       " OR p.normalized_url LIKE '%\\%EF\\%BF\\%BD%' ESCAPE '\\'").fetchall()
     for page_id, url, root in odd:
         try:
             key = utils.normalize_url(url, urlparse(root).netloc)
@@ -554,12 +563,23 @@ def fts_terms(query_text):
 UNSPACED = re.compile('[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]')
 
 
-def _plain_words(query_text):
-    """The words to look for with LIKE."""
-    if not UNSPACED.search(query_text):
-        return [query_text]
-    words = query_text.replace('"', ' ').split()
-    return [w for w in words if w not in ('AND', 'OR', 'NOT')] or [query_text]
+def _like_query(query_text):
+    """(condition, values, first word) to search with LIKE. A query in an unspaced
+    script keeps its AND, OR, NOT and "quoted words"; any other is one text."""
+    groups, negate = [[]], False
+    if UNSPACED.search(query_text):
+        for word in re.findall(r'"[^"]*"|[^\s"()]+', query_text):
+            if word == 'OR':
+                groups.append([])
+            elif word == 'NOT':
+                negate = True
+            elif word != 'AND' and word.strip('"*'):
+                groups[-1].append((word.strip('"*'), negate))
+                negate = False
+    groups = [g for g in groups if g] or [[(query_text, False)]]
+    values = ['%' + w.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%' for g in groups for w, _ in g]
+    condition = ' OR '.join(' AND '.join("pv.content_text %sLIKE ? ESCAPE '\\'" % ('NOT ' if no else '') for _, no in g) for g in groups)
+    return '(' + condition + ')', values, groups[0][0][0]
 
 
 def _excerpt(text, word):
@@ -598,9 +618,8 @@ def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_se
     except Exception:
         pass  # FTS5 is missing, or of no use here
     # basic LIKE search, with % and _ taken literally
-    likes = ['%' + w.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%' for w in _plain_words(query_text)]
-    q = (like_select + " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
-         " WHERE " + ' AND '.join(["pv.content_text LIKE ? ESCAPE '\\'"] * len(likes)) + filters + like_tail)
+    condition, likes, _ = _like_query(query_text)
+    q = (like_select + " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id WHERE " + condition + filters + like_tail)
     return cur.execute(q, (*likes, *params, *tail_params)).fetchall()
 
 
@@ -609,7 +628,7 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
     content_hash, site_id, archived_at, page_id, url and a snippet with the
     matches in <b>."""
     conn = get_conn()
-    conn.create_function('excerpt', 1, lambda text: _excerpt(text, _plain_words(query_text)[0]))
+    conn.create_function('excerpt', 1, lambda text: _excerpt(text, _like_query(query_text)[2]))
     rows = _search(
         conn.cursor(), query_text, site_id, date_prefix,
         "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"

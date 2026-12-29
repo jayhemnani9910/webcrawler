@@ -854,8 +854,10 @@ def test_one_page_however_it_is_spelled(web):
     # Keys stored by older versions are respelled once.
     site = db.add_site('http://t.example', 'http://t.example')
     page = db.upsert_page(site, 'http://t.example/caf%c3%a9', 'http://t.example/caf%c3%a9')
+    tag = db.upsert_page(site, 'http://t.example/?t=%EA', 'http://t.example/?t=%EF%BF%BD')
     db.init_db()
     assert db.upsert_page(site, 'http://t.example/café', key('http://t.example/café')) == page
+    assert db.upsert_page(site, 'http://t.example/?t=%EA', key('http://t.example/?t=%EA')) == tag
 
 
 def test_diff_of_a_page_that_repeats_its_lines():
@@ -875,6 +877,9 @@ def test_diff_of_a_page_that_repeats_its_lines():
         assert Counter(a) - Counter(removed) + Counter(added) == Counter(b)
     same = 'In stock\n' * 1900
     assert utils.compute_diff(same, same + 'x') == ('x', '')
+    blocks = [['Card %d' % i, '$%d' % i, 'In stock', 'Buy'] for i in range(330)]
+    turned = ['\n'.join(itertools.chain(*b)) for b in (blocks, blocks[::-1])]
+    assert all(utils.compute_diff(*turned))  # only moved, still shown
 
 
 def test_search_inside_a_sentence_without_spaces(web, monkeypatch, capsys):
@@ -884,6 +889,9 @@ def test_search_inside_a_sentence_without_spaces(web, monkeypatch, capsys):
     sw.run_cycle()
     assert db.search_page_versions('価格')[0]['snippet'].startswith('この商品の<b>価格</b>は安い')
     assert db.search_counts('"安い" 商品')[0] == 1 and not db.search_page_versions('価格 高い')
+    for query, found in (('価格 NOT 商品', 0), ('価格 NOT 高い', 1), ('高い OR 安い', 1), ('高い OR 東京', 0), ('価格*', 1), ('(価格)', 1), ('"の価格"', 1),
+                         ('高い 商品 OR 価格 安い', 1), ('価格 NOT', 1), ('価格 %', 1), ('価格 _x', 0)):
+        assert db.search_counts(query)[0] == found, query
     monkeypatch.setattr(sys, 'argv', ['main', 'search', '価格'])
     main_module.main()
     assert '価格は安い' in capsys.readouterr().out
