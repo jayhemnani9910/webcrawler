@@ -19,7 +19,7 @@ def web(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'DB_PATH', tmp_path / 's.db')
     monkeypatch.setattr(crawler, 'http_get', lambda url, **k: (*pages.get(url, (404, ''))[:1], {'content-type': 'text/html'}, pages.get(url, (404, ''))[1]))
     monkeypatch.setattr(crawler, 'fetch_robots', lambda *a: pages.get('robots', ''))
-    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root: [])
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda *_: [])
     monkeypatch.setattr(crawler, 'archivebox_available', lambda: False)
     monkeypatch.setattr(crawler.time, 'sleep', lambda s: None)
     db.init_db()
@@ -273,7 +273,7 @@ def test_adding_the_www_name_later_does_not_store_pages_twice(web):
 def test_a_homepage_listed_with_a_slash_is_fetched_once(web, monkeypatch):
     root = 'https://slash.example'
     web[root] = web[root + '/'] = (200, _html('Home'))
-    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda r: [r + '/'])
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda r, *_: [r + '/'])
     site_id = db.add_site(root, root)
     db.upsert_page(site_id, root + '/', root + '/')
     seen = []

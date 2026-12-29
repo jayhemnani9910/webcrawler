@@ -1,5 +1,6 @@
 import requests
 import logging
+import zlib
 from urllib.parse import urlparse, urljoin, urldefrag
 from bs4 import BeautifulSoup
 import time
@@ -68,17 +69,27 @@ def robots_crawl_delay(parser, user_agent):
 # sitemaps, and every URL found is crawled again every cycle.
 MAX_SITEMAPS = 20
 MAX_SITEMAP_URLS = 500
+# How much of a gzipped sitemap is unpacked: a small file can unpack to gigabytes.
+MAX_SITEMAP_BYTES = 10_000_000
 
 
-def parse_sitemap_urls(root_url):
-    """Page URLs from /sitemap.xml and /sitemap_index.xml.
+def parse_sitemap_urls(root_url, robots_txt=''):
+    """Page URLs from the sitemaps robots.txt names, /sitemap.xml and /sitemap_index.xml.
 
     A <sitemapindex> lists other sitemaps, not pages; those are fetched in
     turn (same site only, at most MAX_SITEMAPS fetches in all) instead of
     being stored as pages. At most MAX_SITEMAP_URLS page URLs are returned.
     """
     root_netloc = urlparse(root_url).netloc
-    queue = [urljoin(root_url, c) for c in ('/sitemap.xml', '/sitemap_index.xml')]
+    queue = []
+    for line in (robots_txt or '').splitlines():
+        name, _, value = line.partition(':')
+        try:
+            if name.strip().lower() == 'sitemap' and utils.is_same_site(urlparse(value.strip()).netloc, root_netloc):
+                queue.append(value.strip())
+        except ValueError:
+            continue
+    queue += [urljoin(root_url, c) for c in ('/sitemap.xml', '/sitemap_index.xml')]
     seen = set()
     found = []
     while queue and len(seen) < MAX_SITEMAPS and len(found) < MAX_SITEMAP_URLS:
@@ -90,7 +101,10 @@ def parse_sitemap_urls(root_url):
             r = requests.get(url, timeout=10, headers={'User-Agent': USER_AGENT})
             if r.status_code != 200:
                 continue
-            soup = BeautifulSoup(r.content, 'xml')
+            content = r.content
+            if content[:2] == b'\x1f\x8b':  # sitemap.xml.gz, sent as a file
+                content = zlib.decompressobj(31).decompress(content, MAX_SITEMAP_BYTES)
+            soup = BeautifulSoup(content, 'xml')
         except Exception:
             continue
         is_index = soup.find('sitemapindex') is not None
@@ -245,8 +259,6 @@ class SiteWatcher:
         root = conn.execute('SELECT normalized_root FROM Sites WHERE id=?', (site_id,)).fetchone()['normalized_root']
         conn.close()
         # initial discovery
-        sitemap_urls = parse_sitemap_urls(root)
-        candidates = {root, *sitemap_urls}
         # fetch robots.txt and homepage and extract a few internal links
         # prefer using reppy to fetch/parse robots if available
         crawl_delay = 1
@@ -270,6 +282,7 @@ class SiteWatcher:
                 crawl_delay = robots_crawl_delay(parser, user_agent or USER_AGENT) or 1
         except Exception:
             parser = None
+        candidates = {root, *parse_sitemap_urls(root, robots_txt)}
         # update DB with robots and crawl_delay
         conn = db.get_conn()
         conn.execute("UPDATE Sites SET robots_txt=?, crawl_delay=? WHERE id=?", (robots_txt, crawl_delay, site_id))
@@ -357,7 +370,7 @@ class SiteWatcher:
         candidates = set()
         home = None
         if site_row['discover']:
-            candidates = {root, *parse_sitemap_urls(root)}
+            candidates = {root, *parse_sitemap_urls(root, robots_txt)}
             try:
                 ua = site_row['user_agent'] or USER_AGENT
                 # A disallowed homepage only hides its links; other pages may be allowed.

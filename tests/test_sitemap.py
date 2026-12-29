@@ -1,10 +1,12 @@
+import gzip
+
 from src import crawler
 
 
 class _Resp:
     def __init__(self, status, body):
         self.status_code = status
-        self.content = body.encode()
+        self.content = body if isinstance(body, bytes) else body.encode()
 
 
 def _serve(monkeypatch, files):
@@ -56,3 +58,24 @@ def test_one_broken_url_does_not_lose_the_others(monkeypatch):
     assert crawler.parse_sitemap_urls('https://ex.com') == ['https://ex.com/a']
     html = '<a href="http://[bad">x</a><a href="/ok">y</a>'
     assert crawler.extract_internal_links(html, 'https://ex.com', 'ex.com') == ['https://ex.com/ok']
+
+
+def test_gzipped_sitemap_is_unpacked_up_to_a_cap(monkeypatch):
+    """A sitemap.xml.gz used to give no pages, without a word."""
+    root = 'https://gz.example'
+    body = '<urlset><url><loc>%s/a</loc></url>%s<url><loc>%s/z</loc></url></urlset>' % (root, ' ' * 5000, root)
+    _serve(monkeypatch, {
+        root + '/sitemap.xml': '<sitemapindex><sitemap><loc>%s/s.xml.gz</loc></sitemap></sitemapindex>' % root,
+        root + '/s.xml.gz': gzip.compress(body.encode()),
+    })
+    assert crawler.parse_sitemap_urls(root) == [root + '/a', root + '/z']
+    monkeypatch.setattr(crawler, 'MAX_SITEMAP_BYTES', 1000)
+    assert crawler.parse_sitemap_urls(root) == [root + '/a']
+
+
+def test_sitemaps_named_in_robots_txt_are_read(monkeypatch):
+    root = 'https://robots.example'
+    _serve(monkeypatch, {root + '/maps/pages.xml': '<urlset><url><loc>%s/a</loc></url></urlset>' % root,
+                         'https://other.example/s.xml': '<urlset><url><loc>%s/b</loc></url></urlset>' % root})
+    robots = 'User-agent: *\nsitemap: %s/maps/pages.xml\nSitemap: https://other.example/s.xml\nSitemap: http://[bad' % root
+    assert crawler.parse_sitemap_urls(root, robots) == [root + '/a']

@@ -13,7 +13,7 @@ There are no tagged releases yet.
 - CONTRIBUTING.md, issue templates and a pull request template.
 - Demo GIF of the web UI.
 - `/version/<id>` shows one saved version; `/page/<id>` lists every version of a page. Search hits link to both.
-- Sitemap index files are followed (up to 20 sitemaps, 500 pages).
+- Sitemap index files, gzipped sitemaps and the ones robots.txt names are read (up to 20 sitemaps, 500 pages).
 - `WPS_WEBHOOK_URL`: each detected change is POSTed there as JSON.
 - Each site shows how its last crawl went: ok, partial or error.
 - `run --once` crawls one time and exits. The systemd unit and the cron line use it.

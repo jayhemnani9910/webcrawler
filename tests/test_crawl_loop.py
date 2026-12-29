@@ -43,7 +43,7 @@ def site(monkeypatch):
         return status, resp_headers, html
 
     monkeypatch.setattr(crawler, 'http_get', fake_get)
-    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url: [u for u in s.pages if u != root])
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url, robots_txt='': [u for u in s.pages if u != root])
     monkeypatch.setattr(crawler, 'archive_url', lambda url: {})
     monkeypatch.setattr(crawler, 'archivebox_available', lambda: False)
     s.robots = 'User-agent: *\nDisallow: /private'
