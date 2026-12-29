@@ -42,6 +42,7 @@ There are no tagged releases yet.
 - One site gets at most 30 minutes per crawl cycle, and only one crawl runs at a time.
 - Compose publishes the web UI on 127.0.0.1 only; it has no login.
 - In the prod compose file IPFS, the libp2p relay and the OpenTimestamps simulator need `--profile experimental`.
+- `web` serves with waitress instead of Flask's development server.
 - Pages are unique per site. Databases from before are rebuilt on the first start.
 - README rewritten around what the code does today.
 - `.gitignore` covers all `.env*` files, `anchors/` and `archivebox_data/`.

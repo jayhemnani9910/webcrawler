@@ -187,8 +187,11 @@ def main():
             print('Proof worker shutting down')
         return
     if args.cmd == 'web':
+        from waitress import serve
         from .ui import app
-        app.run(host=args.host, port=args.port)
+        host = f'[{args.host}]' if ':' in args.host else args.host
+        print(f'web UI on http://{host}:{args.port}', flush=True)
+        serve(app, host=args.host, port=args.port)
         return
     if args.cmd == 'search':
         if not args.query.strip():
