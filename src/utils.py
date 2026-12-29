@@ -199,13 +199,20 @@ def was_misread(old: str, new: str) -> bool:
     return old_plain == new_plain and old_other > 1.5 * new_other
 
 
+# Ignore patterns are not tried on lines longer than this.
+MAX_IGNORE_LINE = 2000
+
+
 def drop_ignored(text: str, compiled: list) -> str:
     """text without what the patterns match, for comparing two versions. Lines
     left blank go too, so an ignored line that comes and goes is no change."""
     if not compiled:
         return text
+    # Not in endless lines: "\d+ views" took a minute on 200,000 digits in one.
+    parts = re.split(r'^(.{%d,})$' % MAX_IGNORE_LINE, text, flags=re.MULTILINE)
     for rx in compiled:
-        text = rx.sub('', text)
+        parts[::2] = [rx.sub('', part) for part in parts[::2]]
+    text = ''.join(parts)
     return '\n'.join(line.strip() for line in text.splitlines() if line.strip())
 
 

@@ -25,8 +25,9 @@ root.addHandler(handler)
 
 
 def printable(text):
-    """text without control characters: a page could send the terminal commands."""
-    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text)
+    """One line without control characters: a page could send the terminal commands, or
+    add a line that looks like ours."""
+    return re.sub(r'[\x00-\x08\x0a-\x1f\x7f-\x9f]', '', text)
 
 
 def format_search_hit(row):
@@ -43,7 +44,7 @@ def format_change(row):
     lines += ['  - ' + line for line in (row['removed_text'] or '').splitlines()]
     lines += ['  + ' + line for line in (row['added_text'] or '').splitlines()]
     lines += ['  + image ' + url for url in json.loads(row['new_image_urls'] or '[]')]
-    return printable('\n'.join(lines))
+    return '\n'.join(map(printable, lines))
 
 
 def say(line):
@@ -206,7 +207,7 @@ def main():
         except (OSError, ValueError) as e:
             sys.exit(f'verify: the signing key cannot be used: {e}')
         for vid, url, problems in failures:
-            print(f"version {vid}  {url}  {'; '.join(problems)}")
+            print(printable(f"version {vid}  {url}  {'; '.join(problems)}"))
         print(f"{counts['checked']} versions checked, {len(failures)} failed, {counts['unsigned']} unsigned,"
               f" {counts['text_only']} signed over the text only (stored before signed records)")
         if failures:

@@ -12,6 +12,16 @@ except Exception:
   PROM_AVAILABLE = False
 
 app = Flask(__name__)
+
+
+@app.after_request
+def refuse_frames(response):
+    """Another website could show the edit page in a frame, unseen, and have the owner
+    click in it."""
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Content-Security-Policy'] = "frame-ancestors 'none'"
+    return response
+
 app.jinja_env.globals['site_name'] = db.site_name
 
 

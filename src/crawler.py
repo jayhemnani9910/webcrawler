@@ -1,9 +1,11 @@
+import io
 import re
 import requests
 import logging
 import zlib
 from urllib.parse import urlparse, urljoin, urldefrag
 from bs4 import BeautifulSoup
+from lxml import etree
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -80,6 +82,23 @@ MAX_SITEMAP_URLS = 500
 MAX_SITEMAP_BYTES = 10_000_000
 
 
+def sitemap_locs(content):
+    """(name of the tag around it, address) of every <loc>, without <image:loc>: pictures
+    took up most of the 500 pages. Read piece by piece: as a whole tree, 400 KB of
+    namespaces filled 3 GB of memory."""
+    found = []
+    for _, tag in etree.iterparse(io.BytesIO(content.strip()), events=('end',), recover=True, resolve_entities=False, no_network=True):
+        parent = tag.getparent()
+        name, around = (etree.QName(t).localname if t is not None and isinstance(t.tag, str) else '' for t in (tag, parent))
+        if name == 'loc' and around in ('url', 'sitemap'):
+            found.append((around, (tag.text or '').strip()))
+        elif name in ('url', 'sitemap'):
+            tag.clear()
+            while tag.getprevious() is not None:
+                del parent[0]
+    return found
+
+
 def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
     """Page URLs from the sitemaps robots.txt names, /sitemap.xml and /sitemap_index.xml.
 
@@ -112,14 +131,11 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
                 continue
             if content[:2] == b'\x1f\x8b':  # sitemap.xml.gz, sent as a file
                 content = zlib.decompressobj(31).decompress(content, MAX_SITEMAP_BYTES)
-            soup = BeautifulSoup(content, 'xml')
+            locs = sitemap_locs(content)
         except Exception:
             continue
-        is_index = soup.find('sitemapindex') is not None
-        for loc in soup.find_all('loc'):
-            if loc.parent.name.split(':')[-1] not in ('url', 'sitemap'):
-                continue  # <image:loc>: pictures took up most of the 500 pages
-            u = loc.text.strip()
+        is_index = any(parent == 'sitemap' for parent, _ in locs)
+        for _, u in locs:
             try:
                 if not u or not utils.is_site_url(u, root_netloc):
                     continue
@@ -630,6 +646,7 @@ class SiteWatcher:
                 counts['failed'] += 1
                 db.set_page_status(page_id, 'failed (text extraction)')
                 continue
+            text = text.replace('\0', '')  # the sqlite3 command, and a backup made with it, stop there
             if not text:
                 # Mostly pages drawn by JavaScript. Stored as a version, one blank
                 # answer looked like all the text being removed and then added again.

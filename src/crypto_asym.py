@@ -41,7 +41,10 @@ def ensure_keypair(key_id: str = None):
         # rebuilt from the private one; regenerating would change the node's identity.
         if not sk_path.exists():
             logger.warning('No signing key at %s, made a new one. Versions signed with another key will not verify.', sk_path)
-            sk_path.write_text(SigningKey.generate().encode(encoder=HexEncoder).decode('utf-8'))
+            # Whole or not at all: a full disk left an empty file, and no version was stored after that.
+            part = sk_path.with_suffix('.part')
+            part.write_text(SigningKey.generate().encode(encoder=HexEncoder).decode('utf-8'))
+            os.replace(part, sk_path)
         os.chmod(sk_path, 0o600)
         sk = SigningKey(sk_path.read_text().strip(), encoder=HexEncoder)
         vk = sk.verify_key

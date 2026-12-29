@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 import json
 from contextlib import contextmanager
@@ -13,6 +14,8 @@ from . import utils
 # honour WPS_DB_PATH, but this module used to hardcode the repo-root path and
 # never read the variable. An operator who set it in production got silently
 # ignored, and backup_db.sh copied a file the application never wrote to.
+logger = logging.getLogger(__name__)
+
 DB_PATH = Path(os.environ.get('WPS_DB_PATH') or Path(__file__).resolve().parents[1] / "watcher.db")
 
 def get_conn():
@@ -479,6 +482,13 @@ def remove_site(site_id):
             if json.loads(row['body']).get('site_id') == site_id:
                 cur.execute('DELETE FROM WebhookQueue WHERE id=?', (row['id'],))
         conn.commit()
+        try:
+            # Deleted text stays readable in the file until its space is used again.
+            conn.execute("INSERT INTO PageVersionsFTS(PageVersionsFTS) VALUES('optimize')")
+            conn.commit()
+            conn.execute('VACUUM')
+        except sqlite3.OperationalError as e:
+            logger.warning('The site is removed, but its text may still be in the free space of the database: %s', e)
         return n_pages, n_versions
     except Exception:
         conn.rollback()

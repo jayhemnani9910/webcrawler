@@ -1,7 +1,9 @@
 """Adding, naming and removing sites; what a crawl says about each page."""
 import itertools
+import os
 import random
 import sqlite3
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -1396,3 +1398,75 @@ def test_only_misread_letters_count_as_misread():
     assert utils.was_misread('Caf\u00c3\u00a9, \u00c2\u00a35', 'Café, £5')
     assert not utils.was_misread('Открыто в субботу', 'Открыто в воскресенье')
     assert not utils.was_misread('Café', 'Cafè') and not utils.was_misread('Café Â£5', 'Cafés £5')
+
+
+def test_a_sitemap_full_of_namespaces_stays_small(tmp_path):
+    # In a process of its own: the memory lxml takes is not Python's to count.
+    code = '''
+import resource
+from src import crawler
+names = ' '.join('xmlns:a%d="u%d"' % (i, i) for i in range(6000))
+page = '<url xmlns:b="c"><loc xmlns:d="e">https://n.example/a</loc></url>'
+sitemap = ('<urlset %s>%s</urlset>' % (names, page * 3000)).encode()
+crawler.get_file = lambda url, *a: (200, sitemap) if url.endswith('/sitemap.xml') else (404, b'')
+crawler.leads_inside = lambda *a: False
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(crawler.parse_sitemap_urls('https://n.example'), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 200_000)
+'''
+    env = {**os.environ, 'WPS_DB_PATH': str(tmp_path / 'x.db'), 'WPS_LOG_DIR': str(tmp_path)}
+    done = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=60)
+    assert done.stdout == "['https://n.example/a'] True\n", done.stderr
+
+
+def test_ignore_patterns_do_not_hang_on_endless_lines():
+    ignore = utils.compile_ignore_patterns('\\d+ views\n^Updated.*$')
+    start = time.time()
+    text = 'Updated now\n12 views\n%s\nUpdated then\nPrice 5' % ('1' * 300_000)
+    assert utils.drop_ignored(text, ignore) == '1' * 300_000 + '\nPrice 5'
+    assert time.time() - start < 10
+
+
+def test_no_other_website_can_frame_the_pages():
+    r = app.test_client().get('/')
+    assert r.headers['X-Frame-Options'] == 'DENY' and "frame-ancestors 'none'" in r.headers['Content-Security-Policy']
+
+
+def test_a_removed_site_leaves_no_text_in_the_file(web):
+    for name in ('secretword', 'otherword'):
+        web['https://%s.example/a' % name] = (200, _html(' '.join('%s%d' % (name, i) for i in range(500))))
+        crawler.SiteWatcher().add_site('https://%s.example/a' % name, only_page=True)
+    crawler.SiteWatcher().run_cycle()
+    assert b'secretword' in db.DB_PATH.read_bytes()
+    db.remove_site(1)
+    left = db.DB_PATH.read_bytes()
+    assert b'secretword' not in left and b'otherword' in left and db.search_counts('otherword7')[0] == 1
+
+
+def test_a_nul_in_a_text_file_is_dropped(web, monkeypatch):
+    monkeypatch.setattr(crawler, 'http_get', lambda *a, **k: (200, {'content-type': 'text/plain'}, 'alpha\0 beta'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://nul.example/t', only_page=True)
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions') == [('alpha beta',)]
+
+
+def test_an_address_cannot_add_lines_to_the_output():
+    assert main_module.printable('https://a.example/\n9 changes\x1b]0;x') == 'https://a.example/9 changes]0;x'
+
+
+def test_a_full_disk_leaves_no_half_written_key(tmp_path, monkeypatch):
+    from src import crypto_asym
+    monkeypatch.setattr(crypto_asym, 'KEY_DIR', tmp_path)
+    monkeypatch.setattr(crypto_asym, 'SK_PATH', tmp_path / 'sk')
+    monkeypatch.setattr(crypto_asym, 'VK_PATH', tmp_path / 'vk')
+
+    def full(path, text):
+        path.touch()
+        raise OSError(28, 'No space left on device')
+    with monkeypatch.context() as m:
+        m.setattr(type(tmp_path), 'write_text', full)
+        with pytest.raises(OSError):
+            crypto_asym.get_public_key_bytes()
+    assert not (tmp_path / 'sk').exists()
+    first = crypto_asym.get_public_key_bytes()
+    assert crypto_asym.get_public_key_bytes() == first
