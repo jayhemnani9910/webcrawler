@@ -1783,4 +1783,4 @@ def test_a_broken_sitemap_is_read_up_to_the_break():
     whole = ('<urlset>' + ''.join(entry % i for i in range(3000)) + '</urlset>').encode()
     assert len(crawler.sitemap_locs(whole)) == 3000
     assert len(crawler.sitemap_locs(whole[:-60])) == 2999
-    assert crawler.sitemap_locs(b'<urlset>' + b'x<' * 5000) == []
+    assert crawler.sitemap_locs(b'<urlset>' + b'x<' * 5000 + b'>' * 5000) == []
