@@ -193,7 +193,7 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
     base_url = utils.link_base(soup, base_url)
     links = set()
     for a in soup.find_all('a', href=True):
-        href = a['href']
+        href = a['href'].strip()
         if href.startswith('mailto:') or href.startswith('tel:'):
             continue
         # Without the #part: twenty links into one page are one page.

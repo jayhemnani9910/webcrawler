@@ -2028,3 +2028,11 @@ def test_a_selector_without_a_match_points_to_the_browser(web):
     crawler.SiteWatcher().run_cycle()
     body = app.test_client().get('/site/%d' % site_id).get_data(as_text=True)
     assert 'Load this site in a browser' in body and 'the CSS selector finds nothing there' in body
+
+
+def test_a_link_with_spaces_around_it_is_the_page_it_names(web):
+    root = 'https://typo.example'
+    web[root] = (200, _html('Home') + '<a href=" /about ">a</a><a href="/team\n">t</a>')
+    web[root + '/about'] = web[root + '/team'] = (200, _html('Us'))
+    crawler.SiteWatcher().add_site(root)
+    assert {url for url, in _all('SELECT url FROM Pages')} == {root, root + '/about', root + '/team'}
