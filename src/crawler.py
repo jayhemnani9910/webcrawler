@@ -530,7 +530,7 @@ class SiteWatcher:
             # check robots for this specific url; help.example.com has rules of its own
             ua = site_row['user_agent'] or USER_AGENT
             origin = '%s://%s' % urlparse(url)[:2]
-            if urlparse(url).netloc.removeprefix('www.') == host:
+            if urlparse(url).netloc.lower().removeprefix('www.') == host.lower():
                 origin = None  # the site itself
             if origin not in rules:
                 text = fetch_robots(origin, ua)

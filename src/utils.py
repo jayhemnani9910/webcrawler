@@ -203,6 +203,8 @@ def was_misread(old: str, new: str) -> bool:
             wrong = {''.join(w.split()) for w in wrong}
             wrong |= {re.sub('[\x80-\x9f]', '', w) for w in wrong}
             forms[c] = [c] if c.isascii() else [*sorted(wrong - {''}, key=len, reverse=True), c]
+            if c == '…':
+                forms[c].append('')  # Windows-1252 has it where Latin-1 has a line break
         form = next((f for f in forms[c] if old.startswith(f, at)), None)
         if form is None:
             return False
@@ -374,8 +376,8 @@ def is_same_site(netloc: str, root_netloc: str) -> bool:
     A plain endswith() lets "notexample.com" pass against "example.com", so the
     subdomain arm needs the leading dot.
     """
-    netloc = ascii_host(netloc or '')
-    root_netloc = ascii_host(root_netloc or '').removeprefix('www.')
+    netloc = ascii_host(netloc or '').lower()
+    root_netloc = ascii_host(root_netloc or '').lower().removeprefix('www.')
     return netloc == root_netloc or netloc.endswith('.' + root_netloc)
 
 

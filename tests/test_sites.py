@@ -1409,6 +1409,8 @@ def test_windows_1252_read_as_latin_1_is_misread():
     text = 'Bread “fresh” – only €5'
     assert utils.was_misread(text.encode('cp1252').decode('latin-1'), text)
     assert not utils.was_misread(text, text.replace('€', ''))
+    assert utils.was_misread('Read more, €5'.replace('€', '\x80'), 'Read more…, €5')
+    assert not utils.was_misread('Read more…', 'Read more')
 
 
 def test_edits_that_only_change_other_letters_are_not_misread():
@@ -1726,18 +1728,31 @@ def test_two_first_starts_share_one_key(tmp_path):
 
 def test_typed_pages_survive_a_correction_of_the_address(web):
     sw = crawler.SiteWatcher()
+    sw.add_site('https://pair.example?u=/b')
     sw.add_site('https://pair.example/docs/')
     sw.add_site('http://www.pair.example/news?p=1')
     web['http://www.pair.example'] = (200, _html('Home'))
     web['http://www.pair.example/docs/'], web['http://www.pair.example/news?p=1'] = (200, _html('Docs')), (200, _html('News'))
     sw.run_cycle()
-    assert sorted(_all('SELECT url, status FROM Pages')) == [('http://www.pair.example' + u, 'archived') for u in ('', '/docs/', '/news?p=1')]
+    assert sorted(_all('SELECT url, status FROM Pages')) == [
+        ('http://www.pair.example' + u, status) for u, status in (('', 'archived'), ('/?u=/b', 'gone (404)'), ('/docs/', 'archived'), ('/news?p=1', 'archived'))]
 
 
 def test_a_login_in_the_address_keeps_its_capitals():
     assert utils.normalize_root('http://Bob:SeCret@Host.example:81/x') == 'http://Bob:SeCret@host.example:81'
     assert utils.normalize_url('http://Bob:SeCret@Host.example/x', 'host.example').startswith('http://Bob:SeCret@')
     assert utils.normalize_root('http://Host.example/x') == 'http://host.example'
+    assert utils.is_site_url('http://Bob:SeCret@host.example/x', 'bob:secret@host.example')
+    assert not utils.is_site_url('http://host.example/x', 'bob:secret@host.example')
+
+
+def test_a_host_typed_with_capitals_is_the_site_itself(web, monkeypatch):
+    monkeypatch.setattr(crawler, 'fetch_robots', lambda origin, ua=None: None)
+    web['https://Host.example/a'] = web['https://host.example/a'] = (200, _html('Text'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://Host.example/a', only_page=True)
+    sw.run_cycle()
+    assert _all('SELECT status FROM Pages') == [('archived',)]
 
 
 def test_a_full_disk_in_the_search_index_is_no_stored_version(web, monkeypatch):
