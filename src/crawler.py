@@ -402,7 +402,8 @@ class SiteWatcher:
                 crawl_delay = robots_crawl_delay(parser, ua) or 1
         except Exception:
             parser = None
-        candidates = {root, *parse_sitemap_urls(root, robots_txt, ua)}
+        # The page typed too: https://host/docs/ may not be linked from the homepage.
+        candidates = {root, url, *parse_sitemap_urls(root, robots_txt, ua)}
         # update DB with robots
         with db.writing() as conn:
             # Not the delay: every crawl reads it from robots.txt, and Sites.crawl_delay
@@ -517,6 +518,7 @@ class SiteWatcher:
         conn.close()
         rows = self._without_twins(rows, root)
         archive_failures = 0
+        rules = {host: parser}
         for n, row in enumerate(rows):
             if n and time.monotonic() - started > MAX_SITE_SECONDS:
                 logger.warning('Stopped site id=%s after %s of %s pages (over %s minutes); the next cycle goes on from there',
@@ -531,15 +533,19 @@ class SiteWatcher:
             last_ver = db.latest_page_version(page_id)
             archive_entry = None
             from_archive = False
-            # check robots for this specific url
-            ua = site_row['user_agent'] or USER_AGENT
-            if not self._allowed(parser, ua, url):
-                counts['blocked'] += 1
-                db.set_page_status(page_id, 'blocked by robots.txt')
-                continue
             if not utils.is_site_url(url, urlparse(root).netloc) or leads_inside(root, url):
                 counts['unreadable'] += 1
                 db.set_page_status(page_id, 'not read (leads into this network)')
+                continue
+            # check robots for this specific url; help.example.com has rules of its own
+            ua = site_row['user_agent'] or USER_AGENT
+            origin = '%s://%s' % urlparse(url)[:2]
+            page_host = urlparse(url).netloc.removeprefix('www.')
+            if page_host not in rules:
+                rules[page_host] = ReppyRobots.fetch(origin + '/robots.txt') if _HAS_REPPY else robots.Rules(fetch_robots(origin, ua))
+            if not self._allowed(rules[page_host], ua, url):
+                counts['blocked'] += 1
+                db.set_page_status(page_id, 'blocked by robots.txt')
                 continue
             # call ArchiveBox. Every request to the site waits out its crawl delay,
             # not only the homepage one. Without ArchiveBox no request is made

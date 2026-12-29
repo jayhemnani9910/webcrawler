@@ -1394,14 +1394,21 @@ def test_run_goes_on_when_nobody_reads_its_output(web, monkeypatch):
     assert cycles == [1]
 
 
-def test_only_misread_letters_count_as_misread():
-    assert utils.was_misread('Caf\u00c3\u00a9, \u00c2\u00a35', 'Café, £5')
-    assert not utils.was_misread('Открыто в субботу', 'Открыто в воскресенье')
-    assert not utils.was_misread('Нет в наличии, 100', 'Есть, 100')
-    assert not utils.was_misread('Есть очень много, 100', 'Есть, 100')
-    assert utils.was_misread('Caf\u00c3\u00a9 \u00c2\u00a35 / Next →', 'Café £5 / Next →')
-    assert utils.was_misread('Есть, 100'.encode().decode('latin-1'), 'Есть, 100')
-    assert not utils.was_misread('Café', 'Cafè') and not utils.was_misread('Café Â£5', 'Cafés £5')
+@pytest.mark.parametrize('text', ['Café, £5 – „ja“ à la carte', 'Есть, 100 ₽', '価格 五百円', 'żółty 5 zł', 'Crème 6 € / Next →'])
+def test_only_misread_letters_count_as_misread(text):
+    for enc in ('latin-1', 'cp1252', 'mac_roman'):
+        assert utils.was_misread(text.encode().decode(enc, 'replace'), text)
+    assert utils.was_misread(text.encode().decode('latin-1').replace('â\x86\x92', '→'), text)  # &rarr; was read right
+    for i, c in enumerate(text):
+        edited = text[:i] + text[i + 1:]
+        assert c == ' ' or not utils.was_misread(text, edited) and not utils.was_misread(edited, text)
+    assert not utils.was_misread(text, text)
+
+
+def test_edits_that_only_change_other_letters_are_not_misread():
+    for old, new in [('Открыто в субботу', 'Открыто в воскресенье'), ('Нет в наличии, 100', 'Есть, 100'), ('стоит 5½ рублей', 'стоит 5 рублей'),
+                     ('£5½', '£5'), ('Café', 'Cafè'), ('Café Â£5', 'Cafés £5'), ('5 €', '5 £')]:
+        assert not utils.was_misread(old, new)
 
 
 def test_a_sitemap_full_of_namespaces_stays_small(tmp_path):
@@ -1579,3 +1586,45 @@ def test_run_goes_on_every_two_hours(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         main_module.main()
     assert [b - a for a, b in zip(starts, starts[1:3])] == [7200, 7200] and starts[3] == starts[2] + 600 - 86400
+
+
+def test_the_page_typed_is_watched_with_its_site(web):
+    web['https://docs.example'] = (404, '')
+    web['https://docs.example/docs/'] = (200, _html('Install'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://docs.example/docs/')
+    sw.run_cycle()
+    assert [r[0] for r in _all("SELECT url FROM Pages WHERE status='archived'")] == ['https://docs.example/docs/']
+
+
+def test_a_subdomain_has_rules_of_its_own(web, monkeypatch):
+    asked = []
+
+    def rules(origin, ua=None):
+        asked.append(origin)
+        return 'User-agent: *\nDisallow: /internal/' if 'help.' in origin else ''
+    monkeypatch.setattr(crawler, 'fetch_robots', rules)
+    links = ''.join('<a href="https://%s">x</a>' % u for u in ('help.co.example/internal/t', 'help.co.example/faq', 'co.example/internal/ok'))
+    web['https://co.example'] = (200, _html('Home') + links)
+    for u in ('help.co.example/internal/t', 'help.co.example/faq', 'co.example/internal/ok'):
+        web['https://' + u] = (200, _html('Text of ' + u))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://co.example')
+    asked.clear()
+    sw.run_cycle()
+    assert dict(_all('SELECT url, status FROM Pages')) == {
+        'https://co.example': 'archived', 'https://co.example/internal/ok': 'archived',
+        'https://help.co.example/faq': 'archived', 'https://help.co.example/internal/t': 'blocked by robots.txt'}
+    assert asked == ['https://co.example', 'https://help.co.example']
+
+
+def test_search_filters_add_up(web):
+    for name in 'ab':
+        web['https://%s.example/x' % name] = (200, _html('commonword'))
+        crawler.SiteWatcher().add_site('https://%s.example/x' % name, only_page=True)
+    crawler.SiteWatcher().run_cycle()
+    month = _all('SELECT archived_at FROM PageVersions')[0][0][:7]
+    page = app.test_client().get('/search?q=commonword&site=1').get_data(as_text=True)
+    assert 'q=commonword&date=%s&site=1"' % month in page
+    page = app.test_client().get('/search?q=commonword&date=' + month).get_data(as_text=True)
+    assert 'q=commonword&site=2&date=%s"' % month in page

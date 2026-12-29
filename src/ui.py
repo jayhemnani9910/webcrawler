@@ -150,13 +150,13 @@ SEARCH_TMPL = _page('Search', '''
       <h4>Sites</h4>
       <ul>
       {% for sid,count in site_facets.items() %}
-        <li><a href="/search?q={{q|urlencode}}&site={{sid}}">{{site_names.get(sid, 'Site '+sid|string)}}</a> ({{count}})</li>
+        <li><a href="/search?q={{q|urlencode}}&site={{sid}}{% if request.args.date %}&date={{request.args.date|urlencode}}{% endif %}">{{site_names.get(sid, 'Site '+sid|string)}}</a> ({{count}})</li>
       {% endfor %}
       </ul>
       <h4>By month</h4>
       <ul>
       {% for ym,count in date_facets.items() %}
-        <li><a href="/search?q={{q|urlencode}}&date={{ym}}">{{ym}}</a> ({{count}})</li>
+        <li><a href="/search?q={{q|urlencode}}&date={{ym}}{% if request.args.site %}&site={{request.args.site|urlencode}}{% endif %}">{{ym}}</a> ({{count}})</li>
       {% endfor %}
       </ul>
     </div>

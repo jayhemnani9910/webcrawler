@@ -228,3 +228,13 @@ def test_plain_text_without_a_charset(js_site):
     with browser.Browser('test') as b:
         assert b.get(js_site.root + '/t.txt')[2] == 'Café 5 €'
         assert b.get(js_site.root + '/l.txt')[2] == 'Café'
+
+
+def test_what_one_page_keeps_does_not_reach_the_next(js_site):
+    _needs_browser()
+    script = '<p id="n"></p><script>localStorage.n = +(localStorage.n || 0) + 1; document.cookie = "seen=1"; document.getElementById("n").textContent = "Read " + localStorage.n</script>'
+    js_site.pages['/meter'] = (script.encode(), 'text/html')
+    with browser.Browser('test') as b:
+        for _ in range(2):
+            assert 'Read 1<' in b.get(js_site.root + '/meter')[2]
+        assert len(b._browser.contexts) == 0

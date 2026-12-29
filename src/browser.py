@@ -63,12 +63,6 @@ class Browser:
         self._helpers = _children() - before
         try:
             self._browser = self._launch()
-            self._context = self._browser.new_context(user_agent=self.user_agent, accept_downloads=False,
-                                                      service_workers='block')
-            # On the context, not the page: a script could open a window or a socket,
-            # read something in this network with it and send it out.
-            self._context.route('**/*', lambda route: route.abort() if self._off_limits(route.request.url) else route.continue_())
-            self._context.route_web_socket(re.compile(''), lambda ws: ws.close() if self._off_limits(ws.url) else ws.connect_to_server())
         except Exception:
             self._playwright.stop()
             raise
@@ -144,6 +138,14 @@ class Browser:
     def _get(self, url):
         from playwright.sync_api import Error
         self._public_page = not self._is_private(url)
+        # A new one for every page: what one page's scripts keep ("3 free articles read",
+        # "recently viewed") changed the text of the next.
+        self._context = self._browser.new_context(user_agent=self.user_agent, accept_downloads=False,
+                                                  service_workers='block')
+        # On the context, not the page: a script could open a window or a socket,
+        # read something in this network with it and send it out.
+        self._context.route('**/*', lambda route: route.abort() if self._off_limits(route.request.url) else route.continue_())
+        self._context.route_web_socket(re.compile(''), lambda ws: ws.close() if self._off_limits(ws.url) else ws.connect_to_server())
         page = self._context.new_page()
         waiting = set()  # requests without an answer yet
         page.on('request', lambda r: r.resource_type in NO_TEXT or waiting.add(r))
@@ -209,8 +211,7 @@ class Browser:
             logger.warning('Browser could not load %s: %s', url, str(e).splitlines()[0])
             return 0, {}, ''
         finally:
-            for opened in self._context.pages:  # and the windows it opened
-                opened.close()
+            self._context.close()  # and the windows it opened
 
     @staticmethod
     def _settle(page, waiting):

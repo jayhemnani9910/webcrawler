@@ -189,21 +189,21 @@ def compile_ignore_patterns(patterns: str) -> list:
 
 
 def was_misread(old: str, new: str) -> bool:
-    """True when old is new with its letters outside English misread, as older versions
-    did on some pages: "£5" was stored as "Â£5". Each such letter became two or more
-    West European ones. Any other, Russian or an arrow, was read right, and is in new."""
-    def parts(text):
-        plain, others = [], Counter()
-        for c in text:
-            if c.isascii():
-                plain += [] if c.isspace() else [c]
-            else:
-                others[c] += 1
-        return plain, others
-    (old_plain, old_other), (new_plain, new_other) = parts(old), parts(new)
-    right = Counter({c: n for c, n in old_other.items() if ord(c) > 255 and c != '\ufffd' and not c.encode('cp1252', 'ignore')})
-    return (old_plain == new_plain and not right - new_other
-            and sum((old_other - right).values()) > 1.5 * sum((new_other - right).values()))
+    """True when old is exactly new with some letters misread, as older versions did on
+    some pages: UTF-8 taken for a West European set, "£5" stored as "Â£5"."""
+    old, new = (''.join(text.split()) for text in (old, new))
+    forms, at = {}, 0
+    for c in new:
+        if c not in forms:
+            wrong = {c.encode('utf-8', 'replace').decode(enc, how) for enc in ('latin-1', 'cp1252', 'mac_roman') for how in ('replace', 'ignore')}
+            wrong = {''.join(w.split()) for w in wrong}
+            wrong |= {re.sub('[\x80-\x9f]', '', w) for w in wrong}
+            forms[c] = [c] if c.isascii() else [*sorted(wrong - {''}, key=len, reverse=True), c]
+        form = next((f for f in forms[c] if old.startswith(f, at)), None)
+        if form is None:
+            return False
+        at += len(form)
+    return at == len(old) and old != new
 
 
 # Ignore patterns are not tried on lines longer than this.
