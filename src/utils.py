@@ -220,28 +220,34 @@ def _plain_letters(line):
     return ''.join(c for c in line if c.isascii() and not c.isspace())
 
 
+# What a page was written in, and what an older version took it for.
+MISREAD = [(wrong, 'utf-8') for wrong in ('cp1252', 'latin-1', 'cp1254', 'mac_roman')] + [('latin-1', 'cp1252')]
+
+
 def read_right(old: str, new: str) -> str:
     """old, a text stored by a version that misread some letters ("Â£5" for "£5"),
     with them put right. Any wrong guess left the plain letters alone, so a line of
     new with the same ones is that line."""
-    lines = set(new.splitlines())
+    lines = dict.fromkeys(new.splitlines())
     known = {}
     for line in lines:
         plain = _plain_letters(line)
         # Not in Russian or Japanese: there only the digits would be compared.
-        if not line.isascii() and 2 * len(plain) >= len(''.join(line.split())):
-            known[plain] = line
+        if plain and 2 * len(plain) >= len(''.join(line.split())):
+            known.setdefault(plain, line)
     out = []
     for line in old.splitlines():
         if not line.isascii() and line not in lines:
-            right = known.get(_plain_letters(line))
-            for charset in () if right else ('cp1252', 'latin-1', 'cp1254', 'mac_roman'):
+            guesses = []
+            for wrong, right in MISREAD:
                 try:
-                    right = line.encode(charset).decode('utf-8')
-                    break
+                    guesses.append(line.encode(wrong).decode(right))
                 except UnicodeError:
                     pass
-            line = right or line
+            exact = next((g for g in guesses if g in lines), None)
+            line = exact or known.get(_plain_letters(line)) or (guesses[0] if guesses else line)
+            if line == 'Â':
+                continue  # was a no-break space, alone in its line
         out.append(line)
     return '\n'.join(out)
 

@@ -1394,7 +1394,7 @@ def test_a_read_only_database_is_no_good_crawl(web, monkeypatch):
 def test_links_that_are_no_pages_are_left_out():
     root = 'https://l.example'
     hrefs = ['/administration/budget', '/blog/search-tips', '/admin/', '/login.php', '/search?q=x', '/?add-to-cart=1', '/a']
-    html = ''.join('<a href="%s">x</a>' % h for h in hrefs) + '<a rel="nofollow ugc" href="/b">b</a>'
+    html = ''.join('<a href="%s">x</a>' % h for h in hrefs)
     assert set(crawler.extract_internal_links(html, root, 'l.example')) == {root + p for p in ('/administration/budget', '/blog/search-tips', '/a')}
     sids = {utils.normalize_url(root + '/viewforum.php?f=1&sid=' + c * 32, 'l.example') for c in 'ab'}
     assert sids == {root + '/viewforum.php?f=1'} and 'sid=12' in utils.normalize_url(root + '/story?sid=12', 'l.example')
@@ -1423,6 +1423,9 @@ def test_text_misread_in_any_way_is_put_right():
     new = 'Café open\n“it’s” fine\n£5\nПривет мир'
     for old in ('Caf√© open\n\x93it\x92s\x94 fine\nÂ£5\nПривет мир', 'CafÃ© open\nâ€œitâ€™sâ€\x9d fine\nВЈ5\nПривет мир'):
         assert utils.read_right(old, new) == new
+    # Two lines that differ in the sign alone, and no-break spaces.
+    assert utils.read_right('Monthly \x805\nMonthly £5', 'Monthly €5\nMonthly £5') == 'Monthly €5\nMonthly £5'
+    assert utils.read_right('One\nÂ\nTwo Â three', 'One\nTwo three') == 'One\nTwo three'
     assert utils.read_right('Привет, 5\nÂ£4', 'Пока, 5\n£5') == 'Привет, 5\n£4'  # true edits stay
 
 
@@ -1445,3 +1448,35 @@ def test_a_bare_www_name_replaces_one_that_never_answered(web):
     sw = crawler.SiteWatcher()
     assert sw.add_site('w3.example') == sw.add_site('www.w3.example')
     assert _all('SELECT normalized_root FROM Sites') == [('https://www.w3.example',)]
+
+
+def test_a_product_sent_home_is_gone_whatever_the_pages_share(web, monkeypatch):
+    footer = ''.join('<p>Footer %d</p>' % i for i in range(30))
+    pages = {'': '<p class="price">$5</p><p>Oak table</p><p>Solid wood</p>' + footer, 'home': '<h1>Shop</h1>' + footer}
+    now = ['']
+    monkeypatch.setattr(crawler, 'http_get', lambda url, *a, **k: (
+        200, {'content-type': 'text/html', 'x-final-url': 'https://s3.example/' if now[0] else url}, '<html><body>' + pages[now[0]] + '</body></html>'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://s3.example/a', only_page=True)
+    sw.add_site('https://s3.example/b', only_page=True, css_selector='.price')
+    sw.run_cycle()
+    now[0] = 'home'
+    sw.run_cycle()
+    assert _all('SELECT status FROM Pages') == [('redirects to https://s3.example/',)] * 2 and _all('SELECT * FROM Changes') == []
+
+
+def test_late_images_are_not_new_after_an_upgrade(web):
+    url = 'https://lazy.example/a'
+    page = '<img data-src="/1.jpg"><img src="/2.jpg">'
+    web[url] = (200, _html('Price 5') + page)
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    conn = db.get_conn()
+    conn.execute("UPDATE PageVersions SET read_as=NULL, envelope=NULL, image_urls='[\"https://lazy.example/2.jpg\"]'")
+    conn.commit()
+    conn.close()
+    sw.run_cycle()
+    web[url] = (200, _html('Price 6') + page + '<img src="/3.jpg">')
+    sw.run_cycle()
+    assert _all('SELECT new_image_urls FROM Changes') == [('["https://lazy.example/3.jpg"]',)]

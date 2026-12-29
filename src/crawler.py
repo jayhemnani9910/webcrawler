@@ -182,7 +182,7 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
         if re.search(r'/(login|admin|signup|search)([./]|$)', p.path, re.I):
             continue
         # "Add to cart" and the like: no pages, and in a browser they did fill the cart.
-        if 'nofollow' in (a.get('rel') or []) or ACTION_LINK.search(p.query):
+        if ACTION_LINK.search(p.query):
             continue
         # drop long query strings
         if len(p.query) > 200:
@@ -622,16 +622,16 @@ class SiteWatcher:
                 counts['failed'] += 1
                 db.set_page_status(page_id, 'failed (text extraction)')
                 continue
+            if self._sent_home(row, last_ver, final_url, text):
+                counts['unreadable'] += 1
+                self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
+                continue
             if not text:
                 # Mostly pages drawn by JavaScript. Stored as a version, one blank
                 # answer looked like all the text being removed and then added again.
                 logger.info('No text found on %s, nothing stored', url)
                 counts['unreadable'] += 1
                 db.set_page_status(page_id, 'no text in the watched part' if site_row['css_selector'] else 'no text')
-                continue
-            if self._sent_home(row, last_ver, final_url, text):
-                counts['unreadable'] += 1
-                self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
                 continue
             now = self._settings_now(site_row, row)
             if not now:
@@ -658,7 +658,7 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
-            if last_ver and not last_ver['read_as'] and not text.isascii():
+            if last_ver and not last_ver['read_as'] and not last_ver['content_text'].isascii():
                 # Stored by an older version, which misread some letters. Only what is
                 # different beyond that is a change.
                 before = utils.read_right(last_ver['content_text'], text)
@@ -687,7 +687,7 @@ class SiteWatcher:
                     old_images = []
                 known = {utils.image_name(i) for i in old_images}
                 new_images = [i for i in images if utils.image_name(i) not in known]
-                if not last_ver['read_as']:
+                if not last_ver['envelope']:
                     # The older version did not know about images that load later.
                     seen = utils.extract_image_urls(html, final_url, lazy=False)
                     new_images = [i for i in new_images if i in seen]
@@ -837,7 +837,8 @@ class SiteWatcher:
                 urlparse(row['url']).path in ('', '/')):
             return False
         old, new = set(last_ver['content_text'].splitlines()), set(text.splitlines())
-        return len(old & new) < 0.8 * len(old)
+        # Header and footer lines are on both, so two other lines are enough to tell.
+        return len(old - new) > 2 or len(old & new) < 0.8 * len(old)
 
     @staticmethod
     def _text_of(site_row, html, plain):
