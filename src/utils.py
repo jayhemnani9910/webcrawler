@@ -71,6 +71,15 @@ SPACED_TAGS = {'td', 'th', 'button', 'label', 'select', 'textarea'}
 UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
 
 
+def check_user_agent(user_agent: str):
+    """A user agent trimmed, None when blank. Raises ValueError when it cannot go
+    out as an HTTP header: requests then raised on every fetch for the site."""
+    user_agent = (user_agent or '').strip() or None
+    if user_agent and not all(32 <= ord(c) < 256 and c != '\x7f' for c in user_agent):
+        raise ValueError('User agent must be one line of plain characters')
+    return user_agent
+
+
 def check_selector(selector: str):
     """A CSS selector trimmed, None when blank. Raises ValueError when it is not one."""
     selector = (selector or '').strip()
@@ -133,8 +142,8 @@ def compile_ignore_patterns(patterns: str) -> list:
             continue
         try:
             rx = re.compile(line, re.MULTILINE)
-        except re.error as e:
-            raise ValueError('%s: %s' % (line, e)) from e
+        except (re.error, OverflowError, RecursionError) as e:
+            raise ValueError('%s: %s' % (line[:200], e)) from e
         compiled.append(rx)
     return compiled
 

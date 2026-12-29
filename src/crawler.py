@@ -265,7 +265,9 @@ class SiteWatcher:
 
     def add_site(self, url, user_agent=None, only_page=False, css_selector=None, use_browser=False):
         """Start watching a site, or with only_page just that one page. Raises
-        ValueError when url is not a web address or css_selector not a selector."""
+        ValueError when url is not a web address, css_selector not a selector
+        or user_agent not fit for a header."""
+        user_agent = utils.check_user_agent(user_agent)
         css_selector = utils.check_selector(css_selector)
         url = utils.clean_site_url(url)
         root = utils.normalize_root(url)

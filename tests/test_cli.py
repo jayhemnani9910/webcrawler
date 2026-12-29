@@ -29,3 +29,20 @@ def test_run_once_crawls_one_time_and_returns(monkeypatch, capsys):
     main_module.main()
     assert calls == [1]
     assert 'Crawl cycle completed' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('args, said', [
+    (['changes', '--limit', '9' * 20], 'is not between'),
+    (['verify', '--site', '9' * 20], 'is not between'),
+    (['remove-site', '9' * 20], 'is not between'),
+    (['web', '--port', '99999'], 'is not between'),
+    (['verify', '--site', 'x'], 'invalid number value'),
+    (['verify', '--site', '999999'], 'no site with id'),
+    (['add-site', 'https://agent.example', '--agent', '日本'], 'plain characters'),
+])
+def test_impossible_arguments_are_refused(monkeypatch, capsys, args, said):
+    monkeypatch.setattr(sys, 'argv', ['main', *args])
+    with pytest.raises(SystemExit) as e:
+        main_module.main()
+    assert e.value.code not in (0, None)
+    assert said in capsys.readouterr().err + str(e.value.code)

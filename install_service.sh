@@ -31,8 +31,9 @@ if ! (cd "$BASEDIR" && runuser -u website-watcher -- "$PYTHON" -B -c 'import src
   exit 1
 fi
 
-# write a simple env file for the service (can be edited by admin)
-cat > "$ENV_FILE" <<EOF
+# write a simple env file for the service (can be edited by admin). One that is
+# there stays: writing it again threw away the admin's edits, WPS_DB_PATH included.
+[ -e "$ENV_FILE" ] || cat > "$ENV_FILE" <<EOF
 # Environment for website-watcher service
 WPS_DB_PATH=${WPS_DB_PATH:-$DATA_DIR/watcher.db}
 WPS_LOG_DIR=${WPS_LOG_DIR:-$DATA_DIR/logs}
@@ -49,4 +50,6 @@ cp "$TIMER_SRC" /etc/systemd/system/website-watcher.timer
 systemctl daemon-reload
 systemctl enable --now website-watcher.timer
 echo "Installed and enabled website-watcher.timer"
-echo "Data dir: $DATA_DIR; env: $ENV_FILE"
+echo "Settings: $ENV_FILE (kept if it was there already)"
+echo "The service has its own database. Add a site to it with:"
+echo "  sudo runuser -u website-watcher -- sh -c 'cd $BASEDIR && set -a && . $ENV_FILE && $PYTHON -m src.main add-site https://example.com'"

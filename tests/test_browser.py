@@ -23,7 +23,14 @@ def js_site(tmp_path, monkeypatch):
                 self.send_header('Location', '/two')
                 self.end_headers()
                 return
-            body, kind = {'/': (JS_PAGE, 'text/html'), '/data': (self.data.encode(), 'text/plain'),
+            if self.path == '/hop':
+                self.send_response(302)
+                self.send_header('Location', self.root.replace('127.0.0.1', 'localhost') + '/two')
+                self.end_headers()
+                return
+            body, kind = {'/loop': (b'<p>x</p><script>onload = () => setTimeout(() => { while (1); }, 300)</script>', 'text/html'),
+                          '/moves': (b'<p>Public</p><script>onload = () => setTimeout(() => { location = "/hop" }, 200)</script>', 'text/html'),
+                          '/': (JS_PAGE, 'text/html'), '/data': (self.data.encode(), 'text/plain'),
                           '/two': (b'<p>Second page</p>', 'text/html'),
                           '/file.zip': (b'PK', 'application/zip')}.get(self.path, (b'', None))
             self.send_response(200 if kind else 404)
@@ -96,3 +103,21 @@ def test_a_missing_browser_is_said_on_the_page(js_site, monkeypatch):
     crawler.SiteWatcher().run_cycle()
     assert _all('SELECT status FROM Pages') == [('failed (playwright is not installed)',)]
     assert _all('SELECT status FROM Sites') == [('error',)]
+
+
+def test_a_page_stuck_in_a_loop_is_given_up(js_site, monkeypatch):
+    _needs_browser()
+    monkeypatch.setattr(browser, 'SETTLE_TIMEOUT_MS', 600)
+    monkeypatch.setattr(browser, 'READ_TIMEOUT_MS', 1500)
+    with browser.Browser('test') as b:
+        assert b.get(js_site.root + '/loop')[0] == 0
+        assert 'Second page' in b.get(js_site.root + '/two')[2]
+
+
+def test_a_script_cannot_move_a_public_page_to_a_private_one(js_site, monkeypatch):
+    """127.0.0.1 plays the public site here, localhost the private one."""
+    _needs_browser()
+    monkeypatch.setattr(browser, 'is_private', lambda url: '//localhost' in url)
+    with browser.Browser('test') as b:
+        assert b.get(js_site.root + '/two')[0] == 200
+        assert b.get(js_site.root + '/moves') == (0, {}, '')

@@ -66,3 +66,15 @@ def test_text_mode_and_browser_are_kept_unless_sent():
     db.mark_page_archived(page_id, '2026-01-01T00:00:00', ('"v1"', None))
     client.post('/site/%d/edit' % site_id, data={'active': 'on', 'ignore_patterns': 'Price.*'})
     assert etag() is None  # a change the old patterns hid would stay hidden
+
+
+def test_odd_headers_and_patterns_are_answered_not_crashed_on(monkeypatch):
+    site_id = _site('https://odd-form.example')
+    client = app.test_client()
+    url = '/site/%d/edit' % site_id
+    assert client.post(url, data={'active': 'on'}, headers={'Origin': 'http://[x'}).status_code == 403
+    assert client.post(url, data={'active': 'on'}, headers={'Origin': 'http://localhost'}).status_code == 302
+    for pattern in ('a{99999999999999999999}', '(' * 5000 + ')' * 5000):
+        assert client.post(url, data={'active': 'on', 'ignore_patterns': pattern}).status_code == 400
+    monkeypatch.setenv('WPS_ADMIN_TOKEN', 'token')
+    assert client.get('/admin/metrics', headers={'X-Admin-Token': 'é'}).status_code == 401

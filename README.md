@@ -33,7 +33,8 @@ Data goes to `watcher.db` in the repo root. Set `WPS_DB_PATH` to put it somewher
 To run the web UI in Docker instead:
 
 ```bash
-docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
+docker build -t webcrawler .
+docker run --rm -p 127.0.0.1:1212:1212 -v webcrawler-data:/var/lib/website-watcher -e WPS_DB_PATH=/var/lib/website-watcher/watcher.db webcrawler
 ```
 
 Or run the web UI and a crawler that works every 2 hours, with the database, keys, anchors and logs on a named volume:
@@ -44,7 +45,7 @@ docker compose exec crawler python -m src.main add-site https://example.com
 docker compose exec crawler python -m src.main run --once   # do not wait for the next cycle
 ```
 
-The web UI has no login, so compose publishes it on 127.0.0.1 only.
+The web UI has no login, so both publish it on 127.0.0.1 only.
 
 ## How it works
 

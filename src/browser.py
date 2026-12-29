@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 PAGE_TIMEOUT_MS = 30_000
 # After the page has loaded, how long its scripts may keep fetching.
 SETTLE_TIMEOUT_MS = 5_000
+# How long handing over its html may take: a script stuck in a loop never does.
+READ_TIMEOUT_MS = 10_000
 
 
 class BrowserMissing(Exception):
@@ -82,10 +84,6 @@ class Browser:
             r = page.goto(url, wait_until='load', timeout=PAGE_TIMEOUT_MS)
             if r is None:
                 return 0, {}, ''
-            # The route above does not see the later hops of a redirect.
-            if not self._is_private(url) and self._is_private(page.url):
-                logger.warning('%s redirected to the private address %s, not read', url, page.url)
-                return 0, {}, ''
             try:
                 page.wait_for_load_state('networkidle', timeout=SETTLE_TIMEOUT_MS)
             except TimeoutError:
@@ -97,7 +95,12 @@ class Browser:
                     return r.status, headers, ''
                 html = r.text()
             else:
-                html = page.content()
+                html = page.wait_for_function('() => document.documentElement.outerHTML', timeout=READ_TIMEOUT_MS).json_value()
+            # The route above does not see the later hops of a redirect. Asked last,
+            # because a script can also move the page after it has loaded.
+            if not self._is_private(url) and self._is_private(page.url):
+                logger.warning('%s redirected to the private address %s, not read', url, page.url)
+                return 0, {}, ''
             if len(html) > MAX_BODY_BYTES:
                 logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)
                 return r.status, headers, ''

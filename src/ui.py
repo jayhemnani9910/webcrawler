@@ -1,6 +1,6 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 from . import db, utils
 import os
 try:
@@ -37,7 +37,7 @@ def _require_admin():
     if not expected:
         return jsonify({'error': 'admin routes disabled: WPS_ADMIN_TOKEN is not set'}), 503
     supplied = request.headers.get('X-Admin-Token', '')
-    if not _hmac.compare_digest(supplied, expected):
+    if not _hmac.compare_digest(supplied.encode('utf-8'), expected.encode('utf-8')):
         return jsonify({'error': 'unauthorized'}), 401
     return None
 
@@ -206,17 +206,15 @@ def site_edit(site_id):
     # in the owner's browser could post to it. Browsers send Origin (or at
     # least Referer) with a form POST; refuse one that comes from elsewhere.
     sender = request.headers.get('Origin') or request.headers.get('Referer')
-    if sender and urlparse(sender).netloc != request.host:
+    if sender and sender.partition('://')[2].partition('/')[0] != request.host:
       conn.close()
       abort(403)
     active = 1 if request.form.get('active') == 'on' else 0
-    # Leading or trailing spaces also make requests reject the header.
-    user_agent = (request.form.get('user_agent') or '').strip() or None
-    # It goes out as an HTTP header: a line break or a character outside
-    # Latin-1 makes requests raise on every fetch for this site.
-    if user_agent and not all(32 <= ord(c) < 256 and c != '\x7f' for c in user_agent):
+    try:
+      user_agent = utils.check_user_agent(request.form.get('user_agent'))
+    except ValueError as e:
       conn.close()
-      return 'User agent must be one line of plain characters', 400
+      return str(e), 400
     try:
       crawl_delay = int(request.form.get('crawl_delay') or 1)
     except Exception:

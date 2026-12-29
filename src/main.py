@@ -39,6 +39,20 @@ def format_change(row):
     return '\n'.join(lines)
 
 
+def number(low, high):
+    """An argparse type: a whole number from low to high."""
+    def parse(text):
+        value = int(text)
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f'{text} is not between {low} and {high}')
+        return value
+    parse.__name__ = 'number'  # argparse says "invalid number value" for "x"
+    return parse
+
+
+ROW_ID = number(1, 2**63 - 1)  # what SQLite can store
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='cmd')
@@ -49,7 +63,7 @@ def main():
     addp.add_argument('--selector', help='watch only the parts of a page this CSS selector matches, e.g. "#price"')
     addp.add_argument('--browser', action='store_true', help='load its pages in a headless browser, for text drawn by JavaScript (needs playwright)')
     rmp = sub.add_parser('remove-site', help='delete a site and everything stored for it')
-    rmp.add_argument('site_id', type=int)
+    rmp.add_argument('site_id', type=ROW_ID)
     rmp.add_argument('--yes', action='store_true', help='do not ask first')
     sub.add_parser('archive-index')
     ai = sub.add_parser('archive-index-set')
@@ -59,15 +73,15 @@ def main():
     sub.add_parser('proof-worker')
     sub.add_parser('status')
     changesp = sub.add_parser('changes', help='show what changed, newest first')
-    changesp.add_argument('--site', type=int, help='only this site id')
-    changesp.add_argument('--limit', type=int, default=20, help='how many to show (default 20)')
+    changesp.add_argument('--site', type=ROW_ID, help='only this site id')
+    changesp.add_argument('--limit', type=number(1, 1_000_000), default=20, help='how many to show (default 20)')
     webp = sub.add_parser('web')
     webp.add_argument('--host', default='127.0.0.1')
-    webp.add_argument('--port', type=int, default=1212)
+    webp.add_argument('--port', type=number(1, 65535), default=1212)
     searchp = sub.add_parser('search')
     searchp.add_argument('query')
     verifyp = sub.add_parser('verify', help='check the hash, signature and chain of every stored version')
-    verifyp.add_argument('--site', type=int, help='only this site id')
+    verifyp.add_argument('--site', type=ROW_ID, help='only this site id')
     verifyp.add_argument('--allow-unsigned', action='store_true', help='accept versions that have no signature')
     args = parser.parse_args()
     if not args.cmd:
@@ -122,7 +136,7 @@ def main():
         conn.close()
         return
     if args.cmd == 'changes':
-        rows = db.recent_changes(args.site, max(args.limit, 1))
+        rows = db.recent_changes(args.site, args.limit)
         print('\n\n'.join(format_change(r) for r in rows) or 'no changes yet')
         return
     if args.cmd == 'proof-worker':
@@ -157,6 +171,12 @@ def main():
         return
     if args.cmd == 'verify':
         from .envelope import verify_all
+        if args.site:
+            conn = db.get_conn()
+            known = conn.execute('SELECT 1 FROM Sites WHERE id=?', (args.site,)).fetchone()
+            conn.close()
+            if not known:  # "0 failed" would read as a pass
+                sys.exit(f'verify: no site with id {args.site}')
         counts, failures = verify_all(args.site, args.allow_unsigned)
         for vid, url, problems in failures:
             print(f"version {vid}  {url}  {'; '.join(problems)}")

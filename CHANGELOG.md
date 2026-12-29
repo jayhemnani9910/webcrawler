@@ -49,6 +49,9 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- Running `install_service.sh` again keeps the settings in `/etc/default/website-watcher`.
+- `scripts/backup_db.sh` fails when there is no database, instead of backing up an empty one.
+- A page stuck in a script loop no longer hangs a crawl that uses the browser.
 - Pictures listed in a sitemap are not taken for pages.
 - `http://` and `https://` links to one page no longer store it twice.
 - A page that never stops sending, or a price list of thousands of rows, no longer holds up the crawl.

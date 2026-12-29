@@ -8,3 +8,5 @@ Add the following to your crontab (edit via `crontab -e`):
 ```
 
 Systemd timer is preferred for nicer integration. See `systemd/` folder for examples.
+
+`sudo ./install_service.sh` installs that timer. The service then has its own settings (`/etc/default/website-watcher`) and its own database (`/var/lib/website-watcher/watcher.db`), so sites added with a plain `add-site` in the checkout are not in it. The script prints the command that adds one.
