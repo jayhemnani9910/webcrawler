@@ -1,6 +1,6 @@
 import requests
 import logging
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, urldefrag
 from bs4 import BeautifulSoup
 import time
 from datetime import datetime, timezone
@@ -104,7 +104,8 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
         href = a['href']
         if href.startswith('mailto:') or href.startswith('tel:'):
             continue
-        full = urljoin(base_url, href)
+        # Without the #part: twenty links into one page are one page.
+        full = urldefrag(urljoin(base_url, href)).url
         p = urlparse(full)
         if not utils.is_same_site(p.netloc, root_netloc):
             continue
@@ -144,11 +145,16 @@ def is_text_page(content_type):
 
 
 def crawl_status(counts):
-    """'ok' when no page failed, 'error' when pages failed and none was read,
-    'partial' when some were read and some failed."""
-    if not counts['failed']:
-        return 'ok'
-    return 'partial' if counts['fetched'] else 'error'
+    """'ok' when no page failed, 'partial' when some were read and some failed,
+    'error' when none could be read, 'blocked' when robots.txt disallows them all.
+
+    A page that is gone (404) or has no text is not a failed fetch: one dead link
+    used to leave a site 'partial' for good. It only matters if nothing was read."""
+    if counts['fetched']:
+        return 'partial' if counts['failed'] else 'ok'
+    if counts['failed'] or counts.get('unreadable'):
+        return 'error'
+    return 'blocked' if counts.get('blocked') else 'ok'
 
 
 class SiteWatcher:
@@ -164,10 +170,16 @@ class SiteWatcher:
         conn.close()
         return row['user_agent'] if row and row['user_agent'] else None
 
-    def add_site(self, url, user_agent=None):
+    def add_site(self, url, user_agent=None, only_page=False):
+        """Start watching a site, or with only_page just that one page. Raises
+        ValueError when url is not a web address."""
+        url = utils.clean_site_url(url)
         root = utils.normalize_root(url)
-        site_id = db.add_site(url, root, user_agent=user_agent)
-        logger.info('Added site %s as id=%s', root, site_id)
+        site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page)
+        logger.info('Added site %s as id=%s', url if only_page else root, site_id)
+        if only_page:
+            db.upsert_page(site_id, url, utils.normalize_url(url, urlparse(root).netloc))
+            return site_id
         # initial discovery
         sitemap_urls = parse_sitemap_urls(root)
         candidates = {root, *sitemap_urls}
@@ -217,9 +229,10 @@ class SiteWatcher:
         return site_id
 
     def crawl_site(self, site_row):
-        """Crawl one site. Returns {'fetched': n, 'failed': n}: pages whose content
-        was read (changed or not), and pages that could not be read at all."""
-        counts = {'fetched': 0, 'failed': 0}
+        """Crawl one site. Returns page counts: 'fetched' (read, changed or not),
+        'failed' (no usable answer), 'unreadable' (gone, or no text on it) and
+        'blocked' (disallowed by robots.txt)."""
+        counts = {'fetched': 0, 'failed': 0, 'unreadable': 0, 'blocked': 0}
         root = site_row['normalized_root']
         site_id = site_row['id']
         # load robots and crawl_delay
@@ -256,32 +269,21 @@ class SiteWatcher:
             # The edit form refuses these; one can still be written to the database by hand.
             logger.warning('Ignore patterns of site id=%s are not used: %s', site_id, e)
             ignore = []
-        # refresh candidate list
-        sitemap_urls = parse_sitemap_urls(root)
-        candidates = {root, *sitemap_urls}
-        try:
-            # respect robots and crawl-delay before fetching
-            ua = site_row['user_agent'] or USER_AGENT
-            if parser:
-                try:
-                    if _HAS_REPPY:
-                        if not parser.allowed(root, ua):
-                            return counts
-                    else:
-                        if not parser.can_fetch(ua, root):
-                            return counts
-                except Exception:
-                    # if robots checking fails, be conservative and proceed
-                    pass
-            
-            self._maybe_sleep(site_id, crawl_delay)
-            status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
-            self._last_request_time[site_id] = time.time()
-            if status == 200 and body:
-                links = extract_internal_links(body, root, urlparse(root).netloc, limit=30)
-                candidates.update(links)
-        except Exception:
-            pass
+        # refresh candidate list; a site added with --only-page has just that page
+        candidates = set()
+        if site_row['discover']:
+            candidates = {root, *parse_sitemap_urls(root)}
+            try:
+                ua = site_row['user_agent'] or USER_AGENT
+                # A disallowed homepage only hides its links; other pages may be allowed.
+                if self._allowed(parser, ua, root):
+                    self._maybe_sleep(site_id, crawl_delay)
+                    status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
+                    self._last_request_time[site_id] = time.time()
+                    if status == 200 and body:
+                        candidates.update(extract_internal_links(body, root, urlparse(root).netloc, limit=30))
+            except Exception:
+                logger.exception('Reading links from %s failed', root)
         # upsert pages
         for u in candidates:
             norm = utils.normalize_url(u, urlparse(root).netloc)
@@ -298,16 +300,10 @@ class SiteWatcher:
             archive_entry = None
             # check robots for this specific url
             ua = site_row['user_agent'] or USER_AGENT
-            if parser:
-                try:
-                    if _HAS_REPPY:
-                        if not parser.allowed(url, ua):
-                            continue
-                    else:
-                        if not parser.can_fetch(ua, url):
-                            continue
-                except Exception:
-                    pass
+            if not self._allowed(parser, ua, url):
+                counts['blocked'] += 1
+                db.set_page_status(page_id, 'blocked by robots.txt')
+                continue
             # call ArchiveBox. Every request to the site waits out its crawl delay,
             # not only the homepage one. Without ArchiveBox no request is made
             # here, so neither wait nor reset the clock, or the live fetch below
@@ -352,7 +348,7 @@ class SiteWatcher:
                     # A linked PDF, image or zip: its bytes decoded as text are
                     # not a page, and storing them made junk versions.
                     logger.info('Skipping %s: content type %s is not a web page', url, content_type)
-                    db.mark_page_archived(page_id, archived_at)
+                    db.set_page_status(page_id, 'not a web page')
                     continue
                 if status == 200 and body:
                     html = body
@@ -364,7 +360,13 @@ class SiteWatcher:
                     continue
                 else:
                     logger.info('No archived HTML and live fetch failed for %s (status %s), skipping', url, status)
-                    counts['failed'] += 1
+                    if status in (404, 410):
+                        counts['unreadable'] += 1
+                        db.set_page_status(page_id, 'gone (%s)' % status)
+                    else:
+                        counts['failed'] += 1
+                        db.set_page_status(page_id, 'failed (%s)' % (
+                            'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
                 if not site_row['whole_page']:
@@ -376,6 +378,14 @@ class SiteWatcher:
             except Exception as e:
                 logger.exception('Failed to extract readable text for %s: %s', url, e)
                 counts['failed'] += 1
+                db.set_page_status(page_id, 'failed (text extraction)')
+                continue
+            if not text:
+                # Mostly pages drawn by JavaScript. Stored as a version, one blank
+                # answer looked like all the text being removed and then added again.
+                logger.info('No text found on %s, nothing stored', url)
+                counts['unreadable'] += 1
+                db.set_page_status(page_id, 'no text')
                 continue
             counts['fetched'] += 1
             h = utils.hash_text(text)
@@ -452,8 +462,8 @@ class SiteWatcher:
                 status = crawl_status(counts)
                 logger.info('Crawled site id=%s: %s pages read, %s failed, status=%s',
                             s['id'], counts['fetched'], counts['failed'], status)
-                if status == 'error':
-                    # Every page failed: keep last_crawled at the last crawl that read
+                if status in ('error', 'blocked'):
+                    # No page was read: keep last_crawled at the last crawl that read
                     # something, so it does not claim a check that never happened.
                     cur.execute("UPDATE Sites SET status=? WHERE id=?", (status, s['id']))
                 else:
@@ -470,6 +480,16 @@ class SiteWatcher:
                 cur.execute("UPDATE Sites SET status='error' WHERE id=?", (s['id'],))
                 conn.commit()
         conn.close()
+
+    @staticmethod
+    def _allowed(parser, user_agent, url):
+        """robots.txt check; True when there are no rules or they cannot be checked."""
+        if not parser:
+            return True
+        try:
+            return parser.allowed(url, user_agent) if _HAS_REPPY else parser.can_fetch(user_agent, url)
+        except Exception:
+            return True
 
     def _maybe_sleep(self, site_id, crawl_delay):
         """Ensure we respect per-site crawl_delay by sleeping if needed."""

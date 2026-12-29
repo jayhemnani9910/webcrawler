@@ -5,9 +5,10 @@ import sys
 from logging.handlers import RotatingFileHandler
 from apscheduler.schedulers.blocking import BlockingScheduler
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .crawler import SiteWatcher
-from . import db
+from . import db, utils
 
 # configure root logger with rotating file handler
 LOGDIR = Path(os.getenv("WPS_LOG_DIR", "./logs"))
@@ -34,6 +35,10 @@ def main():
     addp = sub.add_parser('add-site')
     addp.add_argument('url')
     addp.add_argument('--agent', help='Override user-agent for this site')
+    addp.add_argument('--only-page', action='store_true', help='watch just this page, not the whole site')
+    rmp = sub.add_parser('remove-site', help='delete a site and everything stored for it')
+    rmp.add_argument('site_id', type=int)
+    rmp.add_argument('--yes', action='store_true', help='do not ask first')
     sub.add_parser('archive-index')
     ai = sub.add_parser('archive-index-set')
     ai.add_argument('path')
@@ -49,10 +54,40 @@ def main():
     verifyp = sub.add_parser('verify', help='check the hash, signature and chain of every stored version')
     verifyp.add_argument('--site', type=int, help='only this site id')
     args = parser.parse_args()
+    if not args.cmd:
+        parser.print_help()
+        return
     sw = SiteWatcher()
     if args.cmd == 'add-site':
-        sid = sw.add_site(args.url, user_agent=getattr(args, 'agent', None))
+        try:
+            sid = sw.add_site(args.url, user_agent=args.agent, only_page=args.only_page)
+        except ValueError as e:
+            sys.exit(f'add-site: {e}')
         print('site id', sid)
+        conn = db.get_conn()
+        site = conn.execute('SELECT * FROM Sites WHERE id=?', (sid,)).fetchone()
+        pages = conn.execute('SELECT COUNT(*) FROM Pages WHERE site_id=?', (sid,)).fetchone()[0]
+        conn.close()
+        print(f"watching {db.site_name(site)}, {pages} page{'' if pages == 1 else 's'} found; `run` crawls them")
+        if site['discover'] and urlparse(utils.clean_site_url(args.url)).path not in ('', '/'):
+            print('that is the whole site; --only-page watches just the page you gave')
+        return
+    if args.cmd == 'remove-site':
+        conn = db.get_conn()
+        site = conn.execute('SELECT * FROM Sites WHERE id=?', (args.site_id,)).fetchone()
+        versions = conn.execute('SELECT COUNT(*) FROM PageVersions WHERE site_id=?', (args.site_id,)).fetchone()[0]
+        conn.close()
+        if not site:
+            sys.exit(f'remove-site: no site with id {args.site_id}')
+        if not args.yes:
+            try:
+                answer = input(f'Delete {db.site_name(site)} and its {versions} stored versions for good? [y/N] ')
+            except EOFError:
+                answer = ''
+            if answer.strip().lower() not in ('y', 'yes'):
+                sys.exit('nothing deleted')
+        n_pages, n_versions = db.remove_site(args.site_id)
+        print(f'removed {db.site_name(site)}: {n_pages} pages, {n_versions} versions')
         return
     if args.cmd == 'status':
         conn = db.get_conn()
@@ -61,7 +96,13 @@ def main():
         for s in sites:
             pages = cur.execute('SELECT COUNT(*) FROM Pages WHERE site_id=?', (s['id'],)).fetchone()[0]
             last = s['last_crawled'] or 'never'
-            print(f"{s['id']}: {s['normalized_root']} — pages={pages} — last_crawled={last} — status={s['status']}")
+            off = '' if s['active'] else ' — turned off'
+            print(f"{s['id']}: {db.site_name(s)} — pages={pages} — last_crawled={last} — status={s['status']}{off}")
+            for r in cur.execute("SELECT status, COUNT(*) AS n FROM Pages WHERE site_id=? AND status NOT IN ('archived', 'pending')"
+                                 " GROUP BY status ORDER BY n DESC", (s['id'],)).fetchall():
+                print(f"     {r['n']} {r['status']}")
+        if not sites:
+            print('no sites yet; add one with: python -m src.main add-site https://example.com')
         conn.close()
         return
     if args.cmd == 'proof-worker':
@@ -86,7 +127,11 @@ def main():
         app.run(host=args.host, port=args.port)
         return
     if args.cmd == 'search':
+        if not args.query.strip():
+            sys.exit('search: nothing to search for')
         rows = db.search_page_versions(args.query, limit=20)
+        if not rows:
+            print('no results', file=sys.stderr)
         for r in rows:
             print(format_search_hit(r))
         return

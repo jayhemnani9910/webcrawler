@@ -1,19 +1,30 @@
 import difflib
 import re
-from urllib.parse import urlparse, urljoin, urlunparse, parse_qsl, urlencode
+from urllib.parse import urldefrag, urlparse, urljoin, urlunparse, parse_qsl, urlencode
 import hashlib
 from bs4 import BeautifulSoup, NavigableString, Tag
 from readability import Document
 
 TRACKING_PARAMS = re.compile(r'^(utm_|fbclid$|gclid$)', re.I)
 
-def normalize_root(url: str) -> str:
+def clean_site_url(url: str) -> str:
+    """A typed address as a full http(s) URL without its #part. "example.com"
+    means https. Raises ValueError when it cannot be a web address."""
+    url = url.strip()
+    if '://' not in url:
+        url = 'https://' + url
+    url = urldefrag(url).url
     p = urlparse(url)
-    scheme = p.scheme or 'https'
-    netloc = p.netloc.lower()
-    if netloc.startswith('www.'):
-        netloc = netloc[4:]
-    return f"{scheme}://{netloc}"
+    if p.scheme.lower() not in ('http', 'https') or not p.hostname or ' ' in url:
+        raise ValueError('not a web address: %s' % url)
+    p.port  # raises ValueError when it is not a number
+    return url
+
+
+def normalize_root(url: str) -> str:
+    # Keeps "www.": the crawler fetches this address, and some sites answer only there.
+    p = urlparse(url)
+    return f"{p.scheme.lower() or 'https'}://{p.netloc.lower()}"
 
 def normalize_url(url: str, root_netloc: str) -> str:
     p = urlparse(url)
@@ -148,11 +159,12 @@ def compute_diff(old_text: str, new_text: str) -> (str, str):
 
 
 def is_same_site(netloc: str, root_netloc: str) -> bool:
-    """True when netloc is root_netloc or a subdomain of it.
+    """True when netloc is root_netloc or a subdomain of it. A leading "www." on
+    the root does not count: www.example.com covers example.com too.
 
     A plain endswith() lets "notexample.com" pass against "example.com", so the
     subdomain arm needs the leading dot.
     """
     netloc = (netloc or '').lower()
-    root_netloc = (root_netloc or '').lower()
+    root_netloc = (root_netloc or '').lower().removeprefix('www.')
     return netloc == root_netloc or netloc.endswith('.' + root_netloc)

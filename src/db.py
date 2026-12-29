@@ -103,6 +103,12 @@ def init_db():
             cur.execute("ALTER TABLE Sites ADD COLUMN whole_page INTEGER DEFAULT 0")
         except sqlite3.OperationalError:
             pass  # another process added it first
+    if 'discover' not in cols:
+        # 0: watch only the page given to add-site, do not look for others.
+        try:
+            cur.execute("ALTER TABLE Sites ADD COLUMN discover INTEGER DEFAULT 1")
+        except sqlite3.OperationalError:
+            pass  # another process added it first
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
     for col in ('etag', 'last_modified'):
         if col not in page_cols:
@@ -262,18 +268,64 @@ def _make_pages_unique_per_site(conn):
         conn.execute('PRAGMA foreign_keys=ON')
 
 
-def add_site(root_url, normalized_root, user_agent=None):
+def site_name(site):
+    """What to call a Sites row: the page's address when only one page is watched."""
+    return site['normalized_root'] if site['discover'] else site['root_url']
+
+
+def add_site(root_url, normalized_root, user_agent=None, discover=True):
     conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("INSERT OR IGNORE INTO Sites (root_url, normalized_root, active, status, whole_page) VALUES (?, ?, 1, 'ok', 1)",
-                (root_url, normalized_root))
-    conn.commit()
-    site_id = cur.execute("SELECT id FROM Sites WHERE root_url=?", (root_url,)).fetchone()[0]
-    if user_agent:
-        cur.execute("UPDATE Sites SET user_agent=? WHERE id=?", (user_agent, site_id))
+    try:
+        cur = conn.cursor()
+        row = None
+        if discover:
+            # "https://a.com", "https://a.com/" and "https://www.a.com" are one site.
+            bare = normalized_root.replace('://www.', '://', 1)
+            row = cur.execute("SELECT id FROM Sites WHERE discover=1 AND normalized_root IN (?, ?)",
+                              (bare, bare.replace('://', '://www.', 1))).fetchone()
+        if row is None:
+            row = cur.execute("SELECT id, discover FROM Sites WHERE root_url=?", (root_url,)).fetchone()
+            if row and bool(row['discover']) != discover:
+                raise ValueError('%s is already watched as site %s (%s); remove that one first' % (
+                    root_url, row['id'], 'the whole site' if row['discover'] else 'only that page'))
+        if row:
+            site_id = row['id']
+        else:
+            cur.execute("INSERT INTO Sites (root_url, normalized_root, active, status, whole_page, discover) VALUES (?, ?, 1, 'ok', 1, ?)",
+                        (root_url, normalized_root, int(discover)))
+            site_id = cur.lastrowid
+        if user_agent:
+            cur.execute("UPDATE Sites SET user_agent=? WHERE id=?", (user_agent, site_id))
         conn.commit()
-    conn.close()
-    return site_id
+        return site_id
+    finally:
+        conn.close()
+
+
+def remove_site(site_id):
+    """Delete a site with its pages, versions, changes and search rows. Returns
+    (pages, versions) deleted."""
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute('BEGIN IMMEDIATE')
+        versions = "(SELECT id FROM PageVersions WHERE site_id=?)"
+        cur.execute("DELETE FROM Changes WHERE page_version_new_id IN %s OR page_version_old_id IN %s" % (versions, versions), (site_id, site_id))
+        try:
+            cur.execute("DELETE FROM PageVersionsFTS WHERE rowid IN %s" % versions, (site_id,))
+        except sqlite3.OperationalError:
+            pass  # no FTS5
+        n_versions = cur.execute("DELETE FROM PageVersions WHERE site_id=?", (site_id,)).rowcount
+        n_pages = cur.execute("DELETE FROM Pages WHERE site_id=?", (site_id,)).rowcount
+        cur.execute("DELETE FROM Sites WHERE id=?", (site_id,))
+        conn.commit()
+        return n_pages, n_versions
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
 
 def upsert_page(site_id, url, normalized_url):
     conn = get_conn()
@@ -284,6 +336,14 @@ def upsert_page(site_id, url, normalized_url):
     row = cur.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone()
     conn.close()
     return row[0]
+
+def set_page_status(page_id, status):
+    """Record why a page was not read in this crawl, e.g. 'gone (404)'."""
+    conn = get_conn()
+    conn.execute("UPDATE Pages SET status=? WHERE id=?", (status, page_id))
+    conn.commit()
+    conn.close()
+
 
 def mark_page_archived(page_id, archived_at, validators=None):
     """validators: (etag, last_modified) from the server's last 200, sent back on

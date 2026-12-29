@@ -1,0 +1,166 @@
+"""Adding, naming and removing sites; what a crawl says about each page."""
+import sys
+
+import pytest
+
+from src import crawler, db, utils
+from src import main as main_module
+from src.ui import app
+
+
+def _html(text):
+    return '<html><body><p>%s</p></body></html>' % text
+
+
+@pytest.fixture
+def web(tmp_path, monkeypatch):
+    """An empty database and a fake web: web[url] = (status, html). A missing url is a 404."""
+    pages = {}
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 's.db')
+    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: (*pages.get(url, (404, ''))[:1], {'content-type': 'text/html'}, pages.get(url, (404, ''))[1]))
+    monkeypatch.setattr(crawler, 'fetch_robots', lambda *a: pages.get('robots', ''))
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root: [])
+    monkeypatch.setattr(crawler, 'archivebox_available', lambda: False)
+    monkeypatch.setattr(crawler.time, 'sleep', lambda s: None)
+    db.init_db()
+    return pages
+
+
+def _all(sql, *params):
+    conn = db.get_conn()
+    rows = [tuple(r) for r in conn.execute(sql, params).fetchall()]
+    conn.close()
+    return rows
+
+
+def _cli(monkeypatch, *args):
+    monkeypatch.setattr(sys, 'argv', ['main', *args])
+    main_module.main()
+
+
+def test_the_same_site_typed_differently_is_one_site(web):
+    sw = crawler.SiteWatcher()
+    first = sw.add_site('example.com')
+    for other in ('https://example.com/', 'https://EXAMPLE.com', 'https://www.example.com', 'https://example.com/#top'):
+        assert sw.add_site(other) == first
+    assert _all('SELECT normalized_root FROM Sites') == [('https://example.com',)]
+
+
+def test_www_is_kept_when_typed(web):
+    """It used to be cut off, and sites that answer only on www. could not be read."""
+    root = 'https://www.only.example'
+    web[root] = (200, _html('Hello') + '<a href="/a#x">a</a><a href="/a#y">a</a><a href="https://only.example/b">b</a>')
+    crawler.SiteWatcher().add_site(root)
+    assert {u for u, in _all('SELECT url FROM Pages')} == {root, root + '/a', 'https://only.example/b'}
+
+
+@pytest.mark.parametrize('bad', ['', 'https://', 'ftp://x.example', 'two words', 'http://x.example:port', 'javascript://x'])
+def test_a_bad_address_is_refused(web, monkeypatch, bad):
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, 'add-site', bad)
+    assert 'add-site' in str(e.value.code)
+    assert _all('SELECT * FROM Sites') == []
+
+
+def test_only_page_watches_one_page(web, monkeypatch, capsys):
+    page = 'https://shop.example/item/5'
+    web['https://shop.example'] = (200, _html('Shop') + '<a href="/other">o</a>')
+    web[page] = (200, _html('Lamp $40') + '<a href="/item/6">next</a>')
+    _cli(monkeypatch, 'add-site', page, '--only-page')
+    assert 'watching https://shop.example/item/5, 1 page found' in capsys.readouterr().out
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT url, status FROM Pages') == [(page, 'archived')]
+    assert page in app.test_client().get('/').get_data(as_text=True)
+    # The whole site can be watched next to it, and says that it is the whole site.
+    _cli(monkeypatch, 'add-site', 'https://shop.example/item/5/')
+    assert '--only-page' in capsys.readouterr().out
+    assert len(_all('SELECT id FROM Sites')) == 2
+    with pytest.raises(ValueError, match='already watched'):
+        crawler.SiteWatcher().add_site('https://shop.example/item/5/', only_page=True)
+
+
+def test_remove_site_leaves_nothing_of_it_and_nothing_else_missing(web, monkeypatch, capsys):
+    sw = crawler.SiteWatcher()
+    ids = []
+    for name in ('one', 'two'):
+        root = 'https://%s.example' % name
+        web[root] = (200, _html('RemoveMarker first'))
+        ids.append(sw.add_site(root))
+    sw.run_cycle()
+    for name in ('one', 'two'):
+        web['https://%s.example' % name] = (200, _html('RemoveMarker second'))
+    sw.run_cycle()
+    assert len(_all('SELECT * FROM Changes')) == 2
+    monkeypatch.setattr('builtins.input', lambda q: 'n')
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, 'remove-site', str(ids[0]))
+    assert len(_all('SELECT * FROM Sites')) == 2
+    _cli(monkeypatch, 'remove-site', str(ids[0]), '--yes')
+    assert 'removed https://one.example: 1 pages, 2 versions' in capsys.readouterr().out
+    assert [len(_all('SELECT * FROM ' + t)) for t in ('Sites', 'Pages', 'PageVersions', 'Changes', 'PageVersionsFTS')] == [1, 1, 2, 1, 2]
+    assert _all('PRAGMA foreign_key_check') == []
+    assert {r['site_id'] for r in db.search_page_versions('RemoveMarker')} == {ids[1]}
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, 'remove-site', '99', '--yes')
+
+
+def test_a_dead_link_does_not_make_a_site_partial(web, monkeypatch, capsys):
+    root = 'https://mixed.example'
+    web[root] = (200, _html('Home') + ''.join('<a href="/%s">x</a>' % p for p in ('dead', 'shell', 'secret')))
+    web[root + '/shell'] = (200, '<html><body><div id="root"></div><script>x</script></body></html>')
+    web['robots'] = 'User-agent: *\nDisallow: /secret'
+    site_id = crawler.SiteWatcher().add_site(root)
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT status FROM Sites') == [('ok',)]
+    assert dict(_all('SELECT url, status FROM Pages')) == {
+        root: 'archived', root + '/dead': 'gone (404)', root + '/shell': 'no text', root + '/secret': 'blocked by robots.txt'}
+    assert len(_all('SELECT * FROM PageVersions')) == 1  # no blank version of /shell
+    assert 'gone (404)' in app.test_client().get('/site/%d' % site_id).get_data(as_text=True)
+    _cli(monkeypatch, 'status')
+    assert '1 gone (404)' in capsys.readouterr().out
+    # It comes back: read and stored like any other page.
+    web[root + '/dead'] = (200, _html('Alive again'))
+    crawler.SiteWatcher().run_cycle()
+    assert dict(_all('SELECT url, status FROM Pages'))[root + '/dead'] == 'archived'
+
+
+def test_a_page_that_goes_blank_is_not_a_change(web):
+    root = 'https://blank.example'
+    web[root] = (200, _html('Words'))
+    crawler.SiteWatcher().add_site(root)
+    crawler.SiteWatcher().run_cycle()
+    web[root] = (200, '<html><body></body></html>')
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT status FROM Sites') == [('error',)]
+    web[root] = (200, _html('Words'))
+    crawler.SiteWatcher().run_cycle()
+    assert len(_all('SELECT * FROM PageVersions')) == 1 and _all('SELECT * FROM Changes') == []
+
+
+def test_a_disallowed_homepage_does_not_stop_the_other_pages(web):
+    root = 'https://closed.example'
+    web[root] = (200, _html('Home') + '<a href="/open">o</a>')
+    web[root + '/open'] = (200, _html('Open page'))
+    crawler.SiteWatcher().add_site(root)
+    web['robots'] = 'User-agent: *\nAllow: /open\nDisallow: /'
+    crawler.SiteWatcher().run_cycle()
+    assert dict(_all('SELECT url, status FROM Pages')) == {root: 'blocked by robots.txt', root + '/open': 'archived'}
+    web['robots'] = 'User-agent: *\nDisallow: /'
+    before = _all('SELECT last_crawled FROM Sites')
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT status FROM Sites') == [('blocked',)] and _all('SELECT last_crawled FROM Sites') == before
+
+
+def test_clean_site_url():
+    assert utils.clean_site_url(' localhost:8000/a#b ') == 'https://localhost:8000/a'
+    assert utils.clean_site_url('http://x.example') == 'http://x.example'
+
+
+def test_empty_database_says_what_to_do(web, monkeypatch, capsys):
+    assert 'add-site' in app.test_client().get('/').get_data(as_text=True)
+    _cli(monkeypatch, 'status')
+    assert 'add-site' in capsys.readouterr().out
+    _cli(monkeypatch)
+    assert 'usage' in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, 'search', ' ')

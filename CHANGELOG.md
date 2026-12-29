@@ -18,10 +18,16 @@ There are no tagged releases yet.
 - Each site shows how its last crawl went: ok, partial or error.
 - `run --once` crawls one time and exits. The systemd unit and the cron line use it.
 - `verify` checks the hash, signature and chain of every stored version.
+- `docker-compose.yml` has a `crawler` service next to the web UI; before, nothing crawled in Docker.
+- `add-site --only-page` watches one page instead of the whole site.
+- `remove-site` deletes a site and everything stored for it.
+- `status` and the site page say why a page was not read: gone, failed, no text, not a web page, blocked by robots.txt.
 - Per-site ignore patterns: matching text does not count as a change.
 
 ### Changed
 - New versions are signed over their URL, time, hash and previous version, not the text alone. Older versions stay valid.
+- New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.
+- A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.
 - Pages are unique per site. Databases from before are rebuilt on the first start.
 - README rewritten around what the code does today.
 - `.gitignore` covers all `.env*` files, `anchors/` and `archivebox_data/`.
@@ -37,6 +43,9 @@ There are no tagged releases yet.
 - `docker compose up` on a fresh clone no longer dies on `/app/logs`; keys, anchors and logs live on the data volume.
 - Prometheus scrapes port 1212, where the app listens.
 - The systemd service can write its logs, keys and anchors, and exits after each crawl so the timer can start the next one.
+- `add-site example.com` works without `https://`; anything that is not a web address is refused.
+- The same site added with or without a trailing slash or `www.` is one site, and `www.` is no longer cut from the address that gets crawled.
+- A homepage that robots.txt disallows no longer stops the site's other pages.
 - Two watches that cover the same page both keep it.
 - Unused imports and other hits from ruff's default rules.
 - The proof upgrader checks the stamp on the OTSD server, not the local copy, so proofs can finally verify.

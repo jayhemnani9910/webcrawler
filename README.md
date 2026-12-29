@@ -16,11 +16,13 @@ In the GIF I crawled a three-page test site on localhost, changed a price on the
 
 ```bash
 python -m src.main add-site https://example.com   # find pages from the sitemap and homepage links
+python -m src.main add-site https://example.com/pricing --only-page   # watch just this page
 python -m src.main run                            # crawl now, then every 2 hours (Ctrl-C to stop)
 python -m src.main run --once                     # crawl one time and exit, for cron or a timer
-python -m src.main status                         # sites, page counts, last crawl, ok/partial/error
+python -m src.main status                         # sites, page counts, last crawl, and pages that could not be read
 python -m src.main search "query"                 # full-text search over every stored version, one line per hit
 python -m src.main verify                         # check the hash, signature and chain of every stored version
+python -m src.main remove-site 1                  # delete site 1 and everything stored for it (asks first)
 python -m src.main web                            # web UI on http://127.0.0.1:1212
 ```
 
@@ -32,14 +34,20 @@ To run the web UI in Docker instead:
 docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 ```
 
-`docker compose up -d --build watcher` does the same and keeps the database, keys, anchors and logs on a named volume.
+Or run the web UI and a crawler that works every 2 hours, with the database, keys, anchors and logs on a named volume:
+
+```bash
+docker compose up -d --build watcher crawler
+docker compose exec crawler python -m src.main add-site https://example.com
+docker compose exec crawler python -m src.main run --once   # do not wait for the next cycle
+```
 
 ## How it works
 
 1. `add-site` reads `robots.txt`, `/sitemap.xml` and `/sitemap_index.xml` (following a sitemap index to its child sitemaps, up to 20 sitemaps and 500 pages), and up to 30 same-site links from the homepage. Links to `/login`, `/admin`, `/signup` and `/search` are skipped.
 2. Each crawl asks ArchiveBox (`archivebox add`) to snapshot the page and reads the HTML back from its index. If ArchiveBox isn't installed or has nothing, it fetches the page directly, sending back the `ETag` and `Last-Modified` the server gave last time.
 3. `robots.txt` is fetched again on every crawl. Pages it disallows are skipped, and page fetches wait out the `Crawl-delay` its rules give this crawler (1 second if none, at most an hour), or the delay set on the edit page if that is longer.
-4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. readability-lxml pulls out the main text, and the text is hashed with SHA-256. Same hash as last time means no new version. Text that matches the site's ignore patterns (set on the edit page, one regular expression per line) does not count as a change.
+4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. The text of the whole page, menus aside, is hashed with SHA-256; a site can be set to the main article only (readability-lxml) on its edit page. Pages with no text in the HTML, usually ones drawn by JavaScript, cannot be watched and say `no text`. Same hash as last time means no new version. Text that matches the site's ignore patterns (set on the edit page, one regular expression per line) does not count as a change.
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
 6. Each version gets a signed record: the page URL, the time, the text's hash, and the hash of the previous version's record. It is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured. `verify` recomputes all of it and names every version that was edited, or that follows a removed one. It cannot tell when the newest versions of a page were deleted, and someone holding your key can re-sign anything.
 7. The record's hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file, which proves nothing to others, is written to `anchors/`.
@@ -52,7 +60,7 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 |-------|--------------|
 | `/` | Watched sites with page counts and last crawl time |
 | `/site/<id>` | Pages of a site and how many versions each has |
-| `/site/<id>/edit` | Turn a site on or off, set its user agent, crawl delay and ignore patterns |
+| `/site/<id>/edit` | Turn a site on or off, set its user agent, crawl delay, text mode and ignore patterns |
 | `/search` | Search with site and month facets, paginated; each hit names its page and links to the stored version |
 | `/page/<id>` | A page's stored versions, newest first |
 | `/version/<id>` | One stored version of a page, with links to the older and newer one |

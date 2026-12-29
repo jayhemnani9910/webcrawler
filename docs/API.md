@@ -6,13 +6,16 @@ Endpoints
 
 / (GET)
 - Web UI: lists watched sites with page counts, last-crawled time and the last
-  crawl's status: ok, partial (some pages failed) or error (every page failed).
+  crawl's status: ok, partial (some pages failed), error (no page could be read)
+  or blocked (robots.txt disallows every page).
 
 /site/<id> (GET)
-- Web UI: lists pages for a site.
+- Web UI: lists pages for a site, and why a page was not read in the last crawl:
+  gone (404), failed (503), no text, not a web page, blocked by robots.txt.
 
 /site/<id>/edit (GET, POST)
-- Web UI: view/edit a site's active flag, user agent, crawl delay and ignore patterns
+- Web UI: view/edit a site's active flag, user agent, crawl delay, text to watch
+  (`whole_page`: 1 whole page, 0 main article only) and ignore patterns
   (`ignore_patterns`: regular expressions, one per line; a bad one gets a 400, and
   leaving the field out keeps the saved ones). POST mutates
   the Sites table. No authentication, but a POST whose Origin (or Referer) names

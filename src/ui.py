@@ -12,6 +12,7 @@ except Exception:
   PROM_AVAILABLE = False
 
 app = Flask(__name__)
+app.jinja_env.globals['site_name'] = db.site_name
 
 
 def _require_admin():
@@ -64,27 +65,28 @@ def _page(title, body):
 
 INDEX_TMPL = _page('Watched sites', '''
 <h1>Watched sites</h1>
+{% if not sites %}<p>No sites yet. Add one from the command line: <code>python -m src.main add-site https://example.com</code></p>{% endif %}
 <ul>
 {% for s in sites %}
-  <li><a href="/site/{{s.id}}">{{s.normalized_root}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled or 'never'}} — status: {{s.status or 'ok'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
+  <li><a href="/site/{{s.id}}">{{site_name(s)}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled or 'never'}} — status: {{s.status or 'ok'}}{{'' if s.active else ' (turned off)'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
 {% endfor %}
 </ul>
 ''')
 
 SITE_TMPL = _page('Site', '''
-<h1>Site {{site.normalized_root}}</h1>
-<p>Last crawled: {{site.last_crawled}}</p>
+<h1>Site {{site_name(site)}}</h1>
+<p>Last crawled: {{site.last_crawled or 'never'}} — status: {{site.status or 'ok'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
 <h2>Pages</h2>
 <ul>
 {% for p in pages %}
-  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived}} — versions: {{p.versions}}</li>
+  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived or 'never'}} — versions: {{p.versions}}{% if p.status not in ('archived', 'pending') %} — {{p.status}}{% endif %}</li>
 {% endfor %}
 </ul>
 <p><a href="/">Back</a></p>
 ''')
 
 EDIT_TMPL = _page('Edit site', '''
-<h1>Edit site {{site.normalized_root}}</h1>
+<h1>Edit site {{site_name(site)}}</h1>
 <form method="post">
   <label>Active: <input type="checkbox" name="active" {% if site.active %}checked{% endif %}></label><br>
   <label>User Agent: <input type="text" name="user_agent" value="{{site.user_agent or ''}}"></label><br>
@@ -156,7 +158,7 @@ SEARCH_TMPL = _page('Search', '''
 def index():
     conn = db.get_conn()
     cur = conn.cursor()
-    sites = cur.execute('SELECT s.id, s.normalized_root, s.last_crawled, s.status, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
+    sites = cur.execute('SELECT s.*, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
     conn.close()
     return render_template_string(INDEX_TMPL, sites=sites)
 
@@ -169,7 +171,7 @@ def site_view(site_id):
     if not site:
         conn.close()
         abort(404)
-    pages = cur.execute('SELECT p.id, p.normalized_url, p.last_archived, (SELECT COUNT(*) FROM PageVersions pv WHERE pv.page_id=p.id) as versions FROM Pages p WHERE p.site_id=?', (site_id,)).fetchall()
+    pages = cur.execute('SELECT p.id, p.normalized_url, p.last_archived, p.status, (SELECT COUNT(*) FROM PageVersions pv WHERE pv.page_id=p.id) as versions FROM Pages p WHERE p.site_id=?', (site_id,)).fetchall()
     conn.close()
     return render_template_string(SITE_TMPL, site=site, pages=pages)
 
@@ -277,8 +279,8 @@ def search():
   site_names = {}
   if total:
     conn = db.get_conn()
-    for s in conn.execute('SELECT id, normalized_root FROM Sites').fetchall():
-      site_names[s['id']] = s['normalized_root']
+    for s in conn.execute('SELECT * FROM Sites').fetchall():
+      site_names[s['id']] = db.site_name(s)
     conn.close()
   # Paging links keep the active site and month filters.
   filter_qs = ''
