@@ -1787,3 +1787,12 @@ def test_a_broken_sitemap_is_read_up_to_the_break():
     assert crawler.sitemap_locs(b'<urlset>' + b'x<' * 5000 + b'>' * 5000) == []
     shop = entry.replace('</url>', '<c><![CDATA[<b>Lamp</b> size < 5]]></c><!-- <old><b> --></url>')
     assert len(crawler.sitemap_locs(('<urlset>' + ''.join(shop % i for i in range(3000)) + '</urlset>').encode())) == 3000
+
+
+def test_a_wider_selector_gets_no_advice_to_watch_both(web):
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://sel.example/a', only_page=True, css_selector='#price')
+    sw.add_site('https://sel.example/a', only_page=True, css_selector='#price, #stock')
+    assert sw.notes == ['it was already watched with the selector #price; that is now #price, #stock']
+    sw.add_site('https://sel.example/a', only_page=True, css_selector='.old')
+    assert sw.notes[0].endswith('To watch both, use "#price, #stock, .old"')
