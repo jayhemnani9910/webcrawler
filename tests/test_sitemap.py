@@ -79,3 +79,11 @@ def test_sitemaps_named_in_robots_txt_are_read(monkeypatch):
                          'https://other.example/s.xml': '<urlset><url><loc>%s/b</loc></url></urlset>' % root})
     robots = 'User-agent: *\nsitemap: %s/maps/pages.xml\nSitemap: https://other.example/s.xml\nSitemap: http://[bad' % root
     assert crawler.parse_sitemap_urls(root, robots) == [root + '/a']
+
+
+def test_pictures_in_a_sitemap_are_not_pages(monkeypatch):
+    root = 'https://pics.example'
+    _serve(monkeypatch, {root + '/sitemap.xml':
+                         '<urlset %s xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"><url><loc>%s/a</loc>'
+                         '<image:image><image:loc>%s/a.jpg</image:loc></image:image></url></urlset>' % (NS, root, root)})
+    assert crawler.parse_sitemap_urls(root) == [root + '/a']

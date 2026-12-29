@@ -3,17 +3,20 @@
 A signature over the text alone proves nothing about where or when it was seen:
 the same signature fits the same text on any page at any time. So the signature
 covers a small JSON envelope naming the page URL, the time, the SHA-256 of the
-text, and the hash of the previous version's envelope. That last field chains a
+text and of the image list, and the hash of the previous version's envelope. That last field chains a
 page's versions: editing, dropping or reordering one breaks every later link.
 """
 import json
 from . import crypto_asym, db, merkle, utils
 
+BATCH = 500  # versions verify_all reads at a time
 
-def build(url, archived_at, content_hash, prev):
-    """The exact text that is signed and stored. prev is the previous version's
+
+def build(url, archived_at, content_hash, image_urls, prev):
+    """The exact text that is signed and stored. image_urls is a list, prev is the previous version's
     content_hash_chain, None for the first version of a page."""
-    return json.dumps({'v': 1, 'url': url, 'archived_at': archived_at, 'content_hash': content_hash, 'prev': prev},
+    return json.dumps({'v': 1, 'url': url, 'archived_at': archived_at, 'content_hash': content_hash,
+                       'images_hash': utils.hash_text(json.dumps(image_urls)), 'prev': prev},
                       sort_keys=True, separators=(',', ':'))
 
 
@@ -26,8 +29,12 @@ def check_version(row, url, prev_row, allow_unsigned=False):
         problems.append('text does not match its stored hash')
     if row['envelope']:
         prev = prev_row['content_hash_chain'] if prev_row else None
-        if row['envelope'] != build(url, row['archived_at'], row['content_hash'], prev):
-            problems.append('url, time, hash or previous version differ from the signed record')
+        try:
+            images = json.loads(row['image_urls'] or '[]')
+        except ValueError:
+            images = None
+        if row['envelope'] != build(url, row['archived_at'], row['content_hash'], images, prev):
+            problems.append('url, time, hash, images or previous version differ from the signed record')
         if utils.hash_text(row['envelope']) != row['content_hash_chain']:
             problems.append('chain hash does not match the signed record')
         signed_text = row['envelope']
@@ -65,7 +72,7 @@ def verify_all(site_id=None, allow_unsigned=False):
         # In batches: one long read locked out a crawl that wanted to store something.
         conn = db.get_conn()
         rows = conn.execute('SELECT pv.*, p.url FROM PageVersions pv LEFT JOIN Pages p ON p.id=pv.page_id'
-                            ' WHERE pv.id>?' + where + ' ORDER BY pv.id LIMIT 500', (last_id, *params)).fetchall()
+                            ' WHERE pv.id>?' + where + ' ORDER BY pv.id LIMIT ?', (last_id, *params, BATCH)).fetchall()
         conn.close()
         if not rows:
             return counts, failures

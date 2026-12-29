@@ -58,3 +58,13 @@ def test_controls_are_not_glued_together():
 def test_selecting_a_pre_keeps_its_lines():
     assert utils.extract_page_text('<pre id="c">a\nb<b>\nc</b></pre>', '#c') == 'a\nb\nc'
     assert utils.extract_page_text('<pre>a\n<b>b\nc</b></pre>', 'b') == 'b\nc'
+
+
+def test_a_long_page_is_compared_quickly_and_the_same_way():
+    old = ['row %d' % i if i % 2 else '$%d' % (i % 150) for i in range(16000)]
+    new = list(old)
+    new[4000], new[9001] = '$999', 'row new'
+    assert utils.compute_diff('\n'.join(old), '\n'.join(new)) == ('$999\nrow new', '$100\nrow 9001')
+    # Prices all over the page: this took a minute.
+    added, removed = utils.compute_diff('\n'.join(old), '\n'.join('$%d' % (i * 3 % 150) if x[0] == '$' else x for i, x in enumerate(old)))
+    assert 'row' not in added + removed

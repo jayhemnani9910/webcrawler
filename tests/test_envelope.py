@@ -20,7 +20,7 @@ def page(tmp_path, monkeypatch):
 def _store(page, text, when, prev=None):
     site_id, page_id, url = page
     h = utils.hash_text(text)
-    record = envelope.build(url, when, h, prev and prev['content_hash_chain'])
+    record = envelope.build(url, when, h, [], prev and prev['content_hash_chain'])
     vid = db.insert_version_with_change(site_id, page_id, when, text, h, [],
                                         signature=crypto_asym.sign_bytes(record.encode('utf-8')),
                                         content_hash_chain=utils.hash_text(record), envelope=record,
@@ -55,7 +55,7 @@ def test_untouched_versions_pass(page):
     v1, v2, v3 = _three(page)
     counts, failures = envelope.verify_all()
     assert failures == [] and counts == {'checked': 3, 'unsigned': 0, 'text_only': 0}
-    assert json.loads(v3['envelope']) == {'v': 1, 'url': page[2], 'archived_at': '2026-01-03T00:00:00',
+    assert json.loads(v3['envelope']) == {'v': 1, 'url': page[2], 'archived_at': '2026-01-03T00:00:00', 'images_hash': utils.hash_text('[]'),
                                           'content_hash': utils.hash_text('three'), 'prev': v2['content_hash_chain']}
 
 
@@ -126,7 +126,7 @@ def test_blanked_signatures_do_not_pass(page, monkeypatch, capsys):
     site_id, page_id, url = page
     v1 = _store(page, 'one', '2026-01-01T00:00:00')
     h = utils.hash_text('forged')
-    record = envelope.build(url, v1['archived_at'], h, None)
+    record = envelope.build(url, v1['archived_at'], h, [], None)
     _sql('UPDATE PageVersions SET content_text=?, content_hash=?, envelope=?, content_hash_chain=?, signature=NULL WHERE id=?',
          'forged', h, record, utils.hash_text(record), v1['id'])
     monkeypatch.setattr(sys, 'argv', ['main', 'verify'])
@@ -175,12 +175,20 @@ def test_versions_signed_before_pynacl_was_installed_pass(page, monkeypatch, tmp
     assert len(envelope.verify_all()[1]) == 1
 
 
-def test_verify_reads_in_batches_across_pages(page):
-    """Two pages taking turns, over more than one batch of 500."""
+def test_verify_reads_in_batches_across_pages(page, monkeypatch):
+    """Two pages taking turns, over several batches."""
+    monkeypatch.setattr(envelope, 'BATCH', 3)
     site_id, first, url = page
     other = db.upsert_page(site_id, url + 'b', url + 'b')
     prev = {first: None, other: None}
-    for i in range(510):
+    for i in range(10):
         p = (first, other)[i % 2]
         prev[p] = _store((site_id, p, url if p == first else url + 'b'), 'text %d' % i, '2026-01-01T00:00:%02d' % (i % 60), prev[p])
-    assert envelope.verify_all() == ({'checked': 510, 'unsigned': 0, 'text_only': 0}, [])
+    assert envelope.verify_all() == ({'checked': 10, 'unsigned': 0, 'text_only': 0}, [])
+
+
+def test_an_edited_image_list_is_caught(page):
+    v1 = _store(page, 'one', '2026-01-01T00:00:00')
+    for changed in ('["https://v.example/x.png"]', 'not json'):
+        _sql('UPDATE PageVersions SET image_urls=? WHERE id=?', changed, v1['id'])
+        assert len(envelope.verify_all()[1]) == 1

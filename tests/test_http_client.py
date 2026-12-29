@@ -106,3 +106,25 @@ def test_encoding_without_a_charset_header(monkeypatch, body, text):
     """It was guessed: "Café open" was stored as "CafÃ© open"."""
     _serve(monkeypatch, [_resp(200, body, 'text/html')])
     assert http_client.get('https://h.example/')[2] == text
+
+
+@pytest.mark.parametrize('body, content_type, text', [
+    ('①㈱髙'.encode('cp932'), 'text/html; charset=Shift_JIS', '①㈱髙'),
+    ('镕'.encode('gb18030'), 'text/html; charset=gb2312', '镕'),
+    ('5€'.encode('cp1252'), 'text/html; charset=iso-8859-1', '5€'),
+    ('é'.encode(), 'text/html; charset=undefined', 'é'),
+    ('é'.encode('cp1252'), 'text/html; charset=nonsense', None),
+])
+def test_charsets_are_read_as_browsers_read_them(monkeypatch, body, content_type, text):
+    _serve(monkeypatch, [_resp(200, body, content_type)])
+    status, _, got = http_client.get('https://h.example/')
+    assert status == 200 and got and (text is None or got == text)
+
+
+def test_a_body_that_never_ends_is_given_up(monkeypatch):
+    clock = iter(range(0, 1000, 25))
+    monkeypatch.setattr(http_client.time, 'monotonic', lambda: next(clock))
+    _serve(monkeypatch, [_resp(200, b'x' * 10_000), _resp(200, b'data: 1', 'text/event-stream')])
+    assert http_client.get('https://h.example/')[2] == ''
+    Body.read_called = False
+    assert http_client.get('https://h.example/')[2] == '' and not Body.read_called

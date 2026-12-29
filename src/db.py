@@ -352,6 +352,14 @@ def remove_site(site_id):
 def upsert_page(site_id, url, normalized_url):
     conn = get_conn()
     cur = conn.cursor()
+    # http:// and https:// are one page: a site added as http:// that links to
+    # itself with https:// was stored, and reported, twice.
+    scheme, _, rest = normalized_url.partition('://')
+    twin = {'http': 'https', 'https': 'http'}.get(scheme, scheme) + '://' + rest
+    row = cur.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, twin)).fetchone()
+    if row and not cur.execute("SELECT 1 FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone():
+        conn.close()
+        return row[0]
     cur.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status) VALUES (?, ?, ?, 'pending')",
                 (site_id, url, normalized_url))
     conn.commit()

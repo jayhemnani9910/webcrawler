@@ -109,6 +109,8 @@ def parse_sitemap_urls(root_url, robots_txt=''):
             continue
         is_index = soup.find('sitemapindex') is not None
         for loc in soup.find_all('loc'):
+            if loc.parent.name.split(':')[-1] not in ('url', 'sitemap'):
+                continue  # <image:loc>: pictures took up most of the 500 pages
             u = loc.text.strip()
             try:
                 if not u or not utils.is_same_site(urlparse(u).netloc, root_netloc):
@@ -157,6 +159,7 @@ logger = logging.getLogger(__name__)
 # Set while a crawl cycle knows the webhook does not answer, so that it costs the
 # cycle one timeout and not one per change.
 _webhook_down = False
+MAX_WEBHOOK_FAILURES = 5
 
 
 def _post_webhook(change):
@@ -167,6 +170,11 @@ def _post_webhook(change):
     host = urlparse(url).hostname
     try:
         r = requests.post(url, json=change, timeout=10)
+        if getattr(r, 'history', None) and r.request.method != 'POST':
+            # A 301 or 302 turns the POST into a GET, and the change was lost.
+            logger.warning('Webhook %s redirects to %s; set WPS_WEBHOOK_URL to its final address',
+                           host, urlparse(r.url).scheme + '://' + urlparse(r.url).netloc)
+            return None
         if r.status_code < 400:
             return True
         logger.warning('Webhook %s answered %s for %s', host, r.status_code, change['page_url'])
@@ -181,21 +189,27 @@ def _post_webhook(change):
 def notify_change(change):
     """Send a detected change to WPS_WEBHOOK_URL, if set. One that is down or slow
     never fails the crawl; what it missed waits in a queue for the next cycle."""
+    global _webhook_down
     if not os.environ.get('WPS_WEBHOOK_URL'):
         return
-    if _webhook_down or not _post_webhook(change):
+    done = None if _webhook_down else _post_webhook(change)
+    _webhook_down = done is None
+    if not done:
         db.queue_webhook(change)
 
 
 def send_queued_webhooks():
-    """Deliver what the webhook missed, oldest first, until it does not answer."""
+    """Deliver what the webhook missed, oldest first, until it does not
+    answer or fails MAX_WEBHOOK_FAILURES times in a row."""
     global _webhook_down
     _webhook_down = False
     if not os.environ.get('WPS_WEBHOOK_URL'):
         return
+    failures = 0
     for row in db.queued_webhooks():
         done = _post_webhook(json.loads(row['body']))
-        if done is None:
+        failures = 0 if done else failures + 1
+        if done is None or failures >= MAX_WEBHOOK_FAILURES:
             _webhook_down = True
             break
         if done:
@@ -439,6 +453,7 @@ class SiteWatcher:
             html = ''
             validators = None
             plain = False
+            final_url = url
             # if ArchiveBox returned metadata dict, try to read archived HTML
             # (not for a browser site: the snapshot can be the page before its scripts ran)
             if isinstance(meta, dict) and meta and not site_row['use_browser']:
@@ -477,6 +492,7 @@ class SiteWatcher:
                     continue
                 if status == 200 and body:
                     html = body
+                    final_url = resp_headers.get(FINAL_URL) or url
                     plain = content_type.startswith('text/plain')
                 elif status == 304:
                     # not modified
@@ -531,7 +547,7 @@ class SiteWatcher:
                 validators = (None, None)
             counts['fetched'] += 1
             h = utils.hash_text(text)
-            images = utils.extract_image_urls(html, url)
+            images = utils.extract_image_urls(html, final_url)
             last_ver = db.latest_page_version(page_id)
             # Patterns only decide what counts as a change; the stored text stays
             # whole. Both sides are filtered, so editing the patterns is no change.
@@ -542,7 +558,7 @@ class SiteWatcher:
                 logger.info('No meaningful change for %s', url)
                 continue
             # Sign the page, time and previous version together with the text's hash.
-            record = envelope.build(url, archived_at, h, last_ver['content_hash_chain'] if last_ver else None)
+            record = envelope.build(url, archived_at, h, images, last_ver['content_hash_chain'] if last_ver else None)
             chain = utils.hash_text(record)
             try:
                 signature = crypto_asym.sign_bytes(record.encode('utf-8'))

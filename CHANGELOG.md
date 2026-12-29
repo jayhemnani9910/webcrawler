@@ -31,7 +31,7 @@ There are no tagged releases yet.
 - Per-site ignore patterns: matching text does not count as a change.
 
 ### Changed
-- New versions are signed over their URL, time, hash and previous version, not the text alone. Older versions stay valid.
+- New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.
 - New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.
 - A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.
 - One site gets at most 30 minutes per crawl cycle, and only one crawl runs at a time.
@@ -49,6 +49,10 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- Pictures listed in a sitemap are not taken for pages.
+- `http://` and `https://` links to one page no longer store it twice.
+- A page that never stops sending, or a price list of thousands of rows, no longer holds up the crawl.
+- A webhook address that redirects no longer loses the change without a word.
 - A broken image address no longer stops the crawl of a whole site.
 - Pages that name their encoding only in a `<meta>` tag, or not at all, are read right; UTF-8 letters could turn into garbage and show up as a change.
 - A site removed or edited while it is being crawled: its pages no longer end up in the next site, and new settings are used at once.

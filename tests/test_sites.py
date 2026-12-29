@@ -475,3 +475,46 @@ def test_a_clock_set_back_does_not_lengthen_the_wait(monkeypatch):
     sw._last_request_time[1] = crawler.time.time() + 3600
     sw._maybe_sleep(1, 2)
     assert waits == [2]
+
+
+def test_http_and_https_links_are_one_page(web):
+    root = 'http://both.example'
+    web[root] = (200, _html('Home') + '<a href="https://both.example/">home</a><a href="https://both.example/a">a</a><a href="/a">a</a>')
+    crawler.SiteWatcher().add_site(root)
+    assert len(_all('SELECT url FROM Pages')) == 2
+
+
+def test_a_webhook_that_redirects_keeps_the_change(web, monkeypatch):
+    class Answer:
+        status_code, history, url = 200, ['301'], 'https://hook.example/x/'
+
+        class request:
+            method = 'GET'
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
+    monkeypatch.setattr(crawler.requests, 'post', lambda *a, **k: Answer)
+    crawler.notify_change({'page_url': '/a'})
+    assert len(_all('SELECT * FROM WebhookQueue')) == 1
+    Answer.request.method = 'POST'  # a 307 or 308 repeats it
+    crawler.send_queued_webhooks()
+    assert _all('SELECT * FROM WebhookQueue') == []
+
+
+def test_a_webhook_out_of_order_is_left_alone_for_the_cycle(web, monkeypatch):
+    calls = []
+
+    def post(url, json, timeout):
+        calls.append(json)
+        raise OSError('timeout')
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
+    monkeypatch.setattr(crawler.requests, 'post', post)
+    for _ in range(3):
+        crawler.notify_change({'page_url': '/a'})
+    assert len(calls) == 1 and len(_all('SELECT * FROM WebhookQueue')) == 3
+
+    class Broken:
+        status_code = 500
+    monkeypatch.setattr(crawler.requests, 'post', lambda *a, **k: calls.append(1) or Broken)
+    for _ in range(20):
+        db.queue_webhook({'page_url': '/b'})
+    crawler.send_queued_webhooks()
+    assert len(calls) == 1 + crawler.MAX_WEBHOOK_FAILURES

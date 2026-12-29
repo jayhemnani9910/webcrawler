@@ -17,33 +17,43 @@ logger = logging.getLogger(__name__)
 MAX_BODY_BYTES = 5_000_000
 # Statuses worth another try: rate limited, or a gateway that may recover.
 RETRY_STATUSES = (429, 502, 503, 504)
+# The longest a body may take. A page that never ends held up every other site.
+MAX_BODY_SECONDS = 60
+# What browsers read these charsets as: larger sets, with letters such as "€" and
+# "①" that the strict ones turn into "\ufffd".
+BROWSER_CODECS = {'iso8859-1': 'cp1252', 'ascii': 'cp1252', 'shift_jis': 'cp932',
+                  'gb2312': 'gb18030', 'gbk': 'gb18030', 'euc_kr': 'cp949'}
 # Added to the response headers: the address that answered, after redirects.
 FINAL_URL = 'x-final-url'
 
 
 def _is_text_type(content_type: str) -> bool:
+    if content_type.startswith('text/event-stream'):
+        return False  # never ends
     return not content_type or 'html' in content_type or 'xml' in content_type or content_type.startswith('text/')
 
 
-def _sniff_encoding(body: bytes, is_html: bool) -> Optional[str]:
-    """The encoding of a body whose Content-Type names none; None when unclear.
+def _decode(body: bytes, content_type: str, charset: Optional[str], guess) -> str:
+    """The text of a body: by the charset the server sent, else the one in the page's
+    <meta>, else UTF-8 if it fits, else guess().
 
-    Guessing from the letters alone stored "Café" as "CafÃ©", and one more line on
-    the page could flip the guess and show up as a change."""
-    declared = EncodingDetector.find_declared_encoding(body, is_html=is_html)
-    if declared:
-        # As browsers do: Latin-1 means windows-1252, and a page whose <meta> can
-        # be read byte by byte is not UTF-16.
-        declared = {'iso-8859-1': 'cp1252', 'latin-1': 'cp1252', 'utf-16': 'utf-8', 'utf-16le': 'utf-8'}.get(declared, declared)
+    Without a charset the letters alone used to decide: "Café" was stored as "CafÃ©",
+    and one more line on the page could flip the guess and show up as a change."""
+    names = [charset]
+    if not charset:
+        names = [EncodingDetector.find_declared_encoding(body, is_html='html' in content_type)]
+        if (names[0] or '').startswith('utf-16'):
+            names = ['utf-8']  # its <meta> could be read byte by byte, so it is not
+    for name in names:
         try:
-            return codecs.lookup(declared).name
-        except LookupError:
-            pass
+            name = codecs.lookup(name or '').name
+            return body.decode(BROWSER_CODECS.get(name, name), 'replace')
+        except (LookupError, UnicodeError):
+            pass  # not a real charset, such as "undefined"
     try:
-        body.decode('utf-8')
-        return 'utf-8'
+        return body.decode('utf-8')
     except UnicodeDecodeError:
-        return None
+        return body.decode(guess() or 'cp1252', 'replace')
 
 
 def is_private(url: str) -> bool:
@@ -105,20 +115,17 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
                 if r.status_code == 304 or not _is_text_type(content_type):
                     return r.status_code, r.headers, ''
                 body = bytearray()
-                for chunk in r.iter_content(64 * 1024):
+                started = time.monotonic()
+                # Small pieces, so that a slow body is noticed between two of them.
+                for chunk in r.iter_content(1024):
                     body += chunk
-                    if len(body) > MAX_BODY_BYTES:
-                        logger.warning('GET %s: body over %s bytes, not read', url, MAX_BODY_BYTES)
+                    if len(body) > MAX_BODY_BYTES or time.monotonic() - started > MAX_BODY_SECONDS:
+                        logger.warning('GET %s: body over %s bytes or %s seconds, not read', url, MAX_BODY_BYTES, MAX_BODY_SECONDS)
                         return r.status_code, r.headers, ''
-                # Hand the bytes back to requests so .text keeps its decoding rules.
-                r._content = bytes(body)
-                if 'charset' not in content_type:
-                    # requests falls back to ISO-8859-1 for any text/* response whose
-                    # Content-Type declares no charset, so a UTF-8 page comes back as
-                    # mojibake. Sniff the body instead when the server did not say.
-                    r.encoding = _sniff_encoding(r._content, 'html' in content_type) or r.apparent_encoding or r.encoding
+                r._content = bytes(body)  # for apparent_encoding
                 r.headers[FINAL_URL] = r.url
-                return r.status_code, r.headers, r.text
+                charset = r.encoding if 'charset' in content_type else None
+                return r.status_code, r.headers, _decode(r._content, content_type, charset, lambda: r.apparent_encoding)
         except Exception as e:
             last_exc = e
             logger.warning('GET %s failed (attempt %s): %s', url, attempt+1, e)

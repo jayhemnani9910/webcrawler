@@ -1,5 +1,6 @@
 import difflib
 import re
+from collections import Counter
 from urllib.parse import urldefrag, urlparse, urljoin, urlunparse, parse_qsl, urlencode
 import hashlib
 import soupsieve
@@ -179,9 +180,29 @@ def extract_image_urls(html: str, base_url: str) -> list:
     # dedupe
     return list(dict.fromkeys(imgs))
 
+# Above this many lines, old and new together, compute_diff takes the quick way.
+MAX_DIFF_LINES = 4000
+
+
+def _take(lines, counts):
+    """The lines counted in counts, in the order they come in."""
+    taken = []
+    for line in lines:
+        if counts[line] > 0:
+            counts[line] -= 1
+            taken.append(line)
+    return taken
+
+
 def compute_diff(old_text: str, new_text: str) -> (str, str):
     old_lines = old_text.splitlines()
     new_lines = new_text.splitlines()
+    if len(old_lines) + len(new_lines) > MAX_DIFF_LINES:
+        # difflib took a minute on a price list of 8,000 rows. Comparing counts of
+        # each line gives the same answer, except that a moved line is not shown.
+        gone, came = Counter(old_lines), Counter(new_lines)
+        gone, came = gone - came, came - gone
+        return '\n'.join(_take(new_lines, came)), '\n'.join(_take(old_lines, gone))
     diff = list(difflib.unified_diff(old_lines, new_lines, lineterm=''))
     added = []
     removed = []
