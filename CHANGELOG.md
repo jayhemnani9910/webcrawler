@@ -49,6 +49,9 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- A watched site could get files or services of this machine and its network stored as pages, through links that only look like its own, subdomains pointing inside, or scripts in browser mode.
+- A server that never finishes its answer, or sends a small one that unpacks to gigabytes, no longer holds up or crashes the crawl.
+- `verify` skipped versions with an id below 1.
 - With ArchiveBox installed, a link such as `/etc/passwd` on a watched site could have a file of this machine stored as the page's text.
 - `run` catches up on a crawl that came due while the machine slept, and carries on after a failed or locked one.
 - A page that starts to redirect to a login form or to another watched page counts as gone, not as changed into that page.

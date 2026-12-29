@@ -1,9 +1,11 @@
 import codecs
+import ctypes
 import ipaddress
 import math
 import re
 import requests
 import socket
+import threading
 import time
 import logging
 from typing import Optional, Tuple
@@ -24,6 +26,8 @@ MAX_BODY_SECONDS = 60
 # "①" that the strict ones turn into "\ufffd".
 BROWSER_CODECS = {'iso8859-1': 'cp1252', 'ascii': 'cp1252', 'shift_jis': 'cp932',
                   'gb2312': 'gb18030', 'gbk': 'gb18030', 'euc_kr': 'cp949', 'iso8859-9': 'cp1254', 'tis-620': 'cp874'}
+# Python codecs that are no page's charset. Reading 400 KB as punycode took 6 seconds.
+NOT_CHARSETS = ('punycode', 'idna', 'utf-7', 'unicode-escape', 'raw-unicode-escape')
 # Added to the response headers: the address that answered, after redirects.
 FINAL_URL = 'x-final-url'
 
@@ -51,6 +55,8 @@ def _decode(body: bytes, content_type: str, charset: Optional[str], guess) -> st
     for name in names:
         try:
             name = codecs.lookup(name or '').name
+            if name.replace('_', '-') in NOT_CHARSETS:
+                continue
             return body.decode(BROWSER_CODECS.get(name, name), 'replace')
         except (LookupError, UnicodeError):
             pass  # not a real charset, such as "undefined"
@@ -88,21 +94,89 @@ def _retry_wait(r, attempt: int) -> float:
     return min(wait, 60.0)
 
 
+class TooSlow(Exception):
+    """A whole request took longer than it may."""
+
+
+def _within(seconds, work):
+    """work()'s result; raises TooSlow when it takes longer than seconds. The timeout
+    of requests starts again with every byte, so a server that drips its headers, or
+    sends packed data that unpacks to nothing, held up every other site for good."""
+    result = {}
+
+    def run():
+        try:
+            result['value'] = work()
+        except BaseException as e:
+            result['error'] = e
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        # Raised inside the thread at its next step, which closes the connection.
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread.ident), ctypes.py_object(TooSlow))
+        raise TooSlow('no full answer within %s seconds' % seconds)
+    if 'error' in result:
+        raise result['error']
+    return result['value']
+
+
+def _drop_redirect_body(r, *args, **kwargs):
+    """requests reads the body of every redirect whole: 600 KB unpacked to over 1 GB."""
+    if r.is_redirect:
+        r.close()
+        r._content, r._content_consumed = b'', True
+
+
+def _get(url, **kwargs):
+    return requests.get(url, stream=True, hooks={'response': _drop_redirect_body}, **kwargs)
+
+
 def get_file(url: str, user_agent: str, limit: int) -> Tuple[int, bytes]:
     """(status, body) of a robots.txt or sitemap, the body cut off at limit bytes
     unpacked: a small gzipped answer can unpack to gigabytes. Raises on no answer;
     status 0 when a public site redirected into this network."""
-    with requests.get(url, headers={'User-Agent': user_agent}, timeout=10, stream=True) as r:
+    def read():
+        with _get(url, headers={'User-Agent': user_agent}, timeout=10) as r:
+            if _leads_inside(r):
+                logger.warning('GET %s redirected to the private address %s, not read', url, r.url)
+                return 0, b''
+            body = bytearray()
+            started = time.monotonic()
+            for chunk in r.iter_content(1024):
+                body += chunk
+                if len(body) > limit or time.monotonic() - started > MAX_BODY_SECONDS:
+                    break
+            return r.status_code, bytes(body[:limit])
+    return _within(MAX_BODY_SECONDS + 10, read)
+
+
+def _read_page(url, hdrs, timeout, retry_wait):
+    """One GET as (status, headers, text), or the seconds to wait before the next try."""
+    r = _get(url, headers=hdrs, timeout=timeout)
+    with r:
+        if r.status_code in RETRY_STATUSES and retry_wait is not None:
+            wait = _retry_wait(r, retry_wait)
+            logger.warning('GET %s answered %s, retrying in %ss', url, r.status_code, wait)
+            return wait
         if _leads_inside(r):
             logger.warning('GET %s redirected to the private address %s, not read', url, r.url)
-            return 0, b''
+            return 0, {}, ''
+        content_type = r.headers.get('content-type', '').lower()
+        r.headers[FINAL_URL] = r.url
+        if r.status_code == 304 or not _is_text_type(content_type):
+            return r.status_code, r.headers, ''
         body = bytearray()
         started = time.monotonic()
+        # Small pieces, so that a slow body is noticed between two of them.
         for chunk in r.iter_content(1024):
             body += chunk
-            if len(body) > limit or time.monotonic() - started > MAX_BODY_SECONDS:
-                break
-        return r.status_code, bytes(body[:limit])
+            if len(body) > MAX_BODY_BYTES or time.monotonic() - started > MAX_BODY_SECONDS:
+                logger.warning('GET %s: body over %s bytes or %s seconds, not read', url, MAX_BODY_BYTES, MAX_BODY_SECONDS)
+                return r.status_code, r.headers, ''
+        r._content = bytes(body)  # for apparent_encoding
+        charset = r.encoding if 'charset' in content_type else None
+        return r.status_code, r.headers, _decode(r._content, content_type, charset, lambda: r.apparent_encoding)
 
 
 def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_modified: Optional[str]=None, retries: int=3, timeout: int=15) -> Tuple[int, dict, str]:
@@ -120,33 +194,14 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
     last_exc = None
     for attempt in range(retries):
         try:
-            r = requests.get(url, headers=hdrs, timeout=timeout, stream=True)
-            if r.status_code in RETRY_STATUSES and attempt < retries - 1:
-                wait = _retry_wait(r, attempt)
-                # Give the connection back before waiting.
-                r.close()
-                logger.warning('GET %s answered %s (attempt %s), retrying in %ss', url, r.status_code, attempt+1, wait)
-                time.sleep(wait)
-                continue
-            with r:
-                if _leads_inside(r):
-                    logger.warning('GET %s redirected to the private address %s, not read', url, r.url)
-                    return 0, {}, ''
-                content_type = r.headers.get('content-type', '').lower()
-                r.headers[FINAL_URL] = r.url
-                if r.status_code == 304 or not _is_text_type(content_type):
-                    return r.status_code, r.headers, ''
-                body = bytearray()
-                started = time.monotonic()
-                # Small pieces, so that a slow body is noticed between two of them.
-                for chunk in r.iter_content(1024):
-                    body += chunk
-                    if len(body) > MAX_BODY_BYTES or time.monotonic() - started > MAX_BODY_SECONDS:
-                        logger.warning('GET %s: body over %s bytes or %s seconds, not read', url, MAX_BODY_BYTES, MAX_BODY_SECONDS)
-                        return r.status_code, r.headers, ''
-                r._content = bytes(body)  # for apparent_encoding
-                charset = r.encoding if 'charset' in content_type else None
-                return r.status_code, r.headers, _decode(r._content, content_type, charset, lambda: r.apparent_encoding)
+            answer = _within(MAX_BODY_SECONDS + timeout, lambda: _read_page(
+                url, hdrs, timeout, attempt if attempt < retries - 1 else None))
+            if isinstance(answer, tuple):
+                return answer
+            time.sleep(answer)
+        except TooSlow as e:
+            logger.warning('GET %s given up: %s', url, e)
+            return 0, {}, ''
         except Exception as e:
             last_exc = e
             logger.warning('GET %s failed (attempt %s): %s', url, attempt+1, e)

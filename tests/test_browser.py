@@ -16,8 +16,10 @@ def js_site(tmp_path, monkeypatch):
     """A local site whose text comes from /data. js_site.data is that text."""
     class Handler(http.server.BaseHTTPRequestHandler):
         data = 'Bread costs $4'
+        asked, pages = [], {}
 
         def do_GET(self):
+            self.asked.append(self.headers['Host'].partition(':')[0] + self.path)
             if self.path == '/moved':
                 self.send_response(302)
                 self.send_header('Location', '/two')
@@ -28,7 +30,7 @@ def js_site(tmp_path, monkeypatch):
                 self.send_header('Location', self.root.replace('127.0.0.1', 'localhost') + '/two')
                 self.end_headers()
                 return
-            body, kind = {'/loop': (b'<p>x</p><script>onload = () => setTimeout(() => { while (1); }, 300)</script>', 'text/html'),
+            body, kind = {**self.pages, '/loop': (b'<p>x</p><script>onload = () => setTimeout(() => { while (1); }, 300)</script>', 'text/html'),
                           '/spa': (b'<p>List</p><script>history.replaceState(null, "", "/two")</script>', 'text/html'),
                           '/moves': (b'<p>Public</p><script>onload = () => setTimeout(() => { location = "/hop" }, 200)</script>', 'text/html'),
                           '/': (JS_PAGE, 'text/html'), '/data': (self.data.encode(), 'text/plain'),
@@ -129,3 +131,21 @@ def test_a_rewritten_address_bar_is_not_a_redirect(js_site):
     with browser.Browser('test') as b:
         assert b.get(js_site.root + '/spa')[1]['x-final-url'] == js_site.root + '/spa'
         assert b.get(js_site.root + '/moved')[1]['x-final-url'] == js_site.root + '/two'
+
+
+def test_scripts_of_a_public_page_cannot_reach_this_network(js_site):
+    _needs_browser()
+    port = js_site.root.rpartition(':')[2]
+    page = ('<p>Public</p><script>window.open("http://127.0.0.1:%s/two"); new WebSocket("ws://127.0.0.1:%s/ws");'
+            'fetch("http://127.0.0.1:%s/data").catch(() => 0)</script>' % (port, port, port))
+    js_site.pages = {'/bad': (page.encode(), 'text/html')}
+    js_site.asked = []
+    with browser.Browser('test') as b:
+        b._private = {'localhost': False, '127.0.0.1': True}
+        assert b.get('http://localhost:%s/bad' % port)[0] == 200
+        assert not [a for a in js_site.asked if a.startswith('127.0.0.1')]
+        # A private site you watch may do all of it.
+        b._private = {'localhost': True, '127.0.0.1': True}
+        b.get('http://localhost:%s/bad' % port)
+        assert {'127.0.0.1/ws', '127.0.0.1/data'} <= set(js_site.asked)
+        assert b._context.pages == []

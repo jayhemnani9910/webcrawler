@@ -1,4 +1,8 @@
+import gzip
 import io
+import socketserver
+import threading
+import time
 
 import pytest
 import requests
@@ -29,7 +33,7 @@ def _resp(status, body=b'', content_type='text/html; charset=utf-8', extra=None)
 def _serve(monkeypatch, responses):
     calls = []
 
-    def fake_get(url, headers=None, timeout=None, stream=False):
+    def fake_get(url, headers=None, timeout=None, stream=False, hooks=None):
         calls.append(url)
         return responses.pop(0)
 
@@ -150,3 +154,70 @@ def test_a_robots_txt_or_sitemap_is_cut_off_at_its_limit(monkeypatch):
     _serve(monkeypatch, [inside])
     monkeypatch.setattr(http_client, 'is_private', lambda url: '10.0.0.1' in url)
     assert http_client.get_file('https://h.example/s.xml', 'ua', 1500) == (0, b'')
+
+
+@pytest.fixture
+def raw_server():
+    """raw_server(answer) -> url of a server on which answer(send, path) writes raw bytes."""
+    servers = []
+
+    def start(answer):
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                path = self.rfile.readline().split()[1].decode()
+                while self.rfile.readline().strip():
+                    pass
+                try:
+                    answer(self.wfile.write, path)
+                    gone.append('answered')
+                except OSError:
+                    gone.append('hung up')
+        gone = start.gone = []
+        server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return 'http://127.0.0.1:%d/' % server.server_address[1]
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize('how', ['headers', 'body', 'empty gzip'])
+def test_a_server_that_never_finishes_is_hung_up_on(raw_server, monkeypatch, how):
+    monkeypatch.setattr(http_client, 'MAX_BODY_SECONDS', 0.5)
+
+    def answer(send, path):
+        send(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n')
+        if how != 'headers':
+            send(b'Content-Encoding: gzip\r\n\r\n' if how == 'empty gzip' else b'\r\n')
+        for _ in range(400):
+            send(gzip.compress(b'') if how == 'empty gzip' else b'x')
+            time.sleep(0.02)
+    url = raw_server(answer)
+    started = time.monotonic()
+    assert http_client.get(url, timeout=1)[2] == ''
+    assert time.monotonic() - started < 4
+    while not raw_server.gone and time.monotonic() - started < 6:
+        time.sleep(0.05)
+    assert raw_server.gone == ['hung up']
+
+
+def test_the_body_of_a_redirect_is_not_read(raw_server):
+    def answer(send, path):
+        if path == '/':
+            send(b'HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 90000000\r\n\r\n')
+            for _ in range(900):
+                send(b'x' * 100_000)
+        else:
+            send(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nok')
+    url = raw_server(answer)
+    status, headers, text = http_client.get(url)
+    assert (status, text, headers['x-final-url']) == (200, 'ok', url + 'next')
+    assert 'hung up' in raw_server.gone
+
+
+def test_punycode_is_not_a_page_charset(monkeypatch):
+    _serve(monkeypatch, [_resp(200, 'café'.encode(), 'text/html; charset=punycode')])
+    assert http_client.get('https://h.example/')[2] == 'café'

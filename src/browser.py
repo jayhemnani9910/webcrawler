@@ -5,6 +5,7 @@ playwright install chromium`), or an installed Google Chrome. Only sites with
 "load pages in a browser" turned on use it.
 """
 import logging
+import re
 from urllib.parse import urlparse
 
 from .http_client import FINAL_URL, MAX_BODY_BYTES, is_private
@@ -28,6 +29,7 @@ class Browser:
     def __init__(self, user_agent):
         self.user_agent = user_agent
         self._private = {}  # host -> bool, looked up once per crawl
+        self._public_page = True
 
     def __enter__(self):
         try:
@@ -39,6 +41,10 @@ class Browser:
             self._browser = self._launch()
             self._context = self._browser.new_context(user_agent=self.user_agent, accept_downloads=False,
                                                       service_workers='block')
+            # On the context, not the page: a script could open a window or a socket,
+            # read something in this network with it and send it out.
+            self._context.route('**/*', lambda route: route.abort() if self._off_limits(route.request.url) else route.continue_())
+            self._context.route_web_socket(re.compile(''), lambda ws: ws.close() if self._off_limits(ws.url) else ws.connect_to_server())
         except Exception:
             self._playwright.stop()
             raise
@@ -67,6 +73,10 @@ class Browser:
             self._private[host] = is_private(url)
         return self._private[host]
 
+    def _off_limits(self, url):
+        """As in http_client: a public site must not read our own network."""
+        return bool(self._public_page and urlparse(url).hostname and self._is_private(url))
+
     def _strayed(self, url, page):
         """True when a public page led into this network. The route in get() does not
         see the later hops of a redirect."""
@@ -79,16 +89,12 @@ class Browser:
         """(status, response headers, html once its scripts have run). Status 0
         when the page did not load; the html is empty when it is not a web page."""
         from playwright.sync_api import Error, TimeoutError
+        self._public_page = not self._is_private(url)
         page = self._context.new_page()
         answers = []  # (status, url) of the page itself, redirects included
         page.on('response', lambda r: answers.append((r.status, r.url))
                 if r.request.is_navigation_request() and r.frame == page.main_frame else None)
         try:
-            if not self._is_private(url):
-                # As in http_client: a public site must not read our own network.
-                page.route('**/*', lambda route: route.abort()
-                           if urlparse(route.request.url).hostname and self._is_private(route.request.url)
-                           else route.continue_())
             r = page.goto(url, wait_until='load', timeout=PAGE_TIMEOUT_MS)
             if r is None:
                 return 0, {}, ''
@@ -122,4 +128,5 @@ class Browser:
             logger.warning('Browser could not load %s: %s', url, str(e).splitlines()[0])
             return 0, {}, ''
         finally:
-            page.close()
+            for opened in self._context.pages:  # and the windows it opened
+                opened.close()

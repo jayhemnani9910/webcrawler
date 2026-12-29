@@ -22,7 +22,7 @@ except Exception:
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, get as http_get, get_file
+from .http_client import FINAL_URL, get as http_get, get_file, is_private
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -91,7 +91,7 @@ def parse_sitemap_urls(root_url, robots_txt=''):
     for line in (robots_txt or '').splitlines():
         name, _, value = line.partition(' #')[0].partition(':')
         try:
-            if name.strip().lower() == 'sitemap' and utils.is_same_site(urlparse(value.strip()).netloc, root_netloc):
+            if name.strip().lower() == 'sitemap' and utils.is_site_url(value.strip(), root_netloc):
                 queue.append(value.strip())
         except ValueError:
             continue
@@ -103,6 +103,8 @@ def parse_sitemap_urls(root_url, robots_txt=''):
         if url in seen:
             continue
         seen.add(url)
+        if leads_inside(root_url, url):
+            continue
         try:
             status, content = get_file(url, USER_AGENT, MAX_SITEMAP_BYTES)
             if status != 200:
@@ -118,7 +120,7 @@ def parse_sitemap_urls(root_url, robots_txt=''):
                 continue  # <image:loc>: pictures took up most of the 500 pages
             u = loc.text.strip()
             try:
-                if not u or not utils.is_same_site(urlparse(u).netloc, root_netloc):
+                if not u or not utils.is_site_url(u, root_netloc):
                     continue
             except ValueError:
                 continue  # not a URL; it used to end the whole crawl
@@ -130,6 +132,12 @@ def parse_sitemap_urls(root_url, robots_txt=''):
                     logger.warning('Sitemaps list more than %s pages; the rest are skipped', MAX_SITEMAP_URLS)
                     break
     return found
+
+def leads_inside(root, url):
+    """True when a public site names one of its subdomains that is an address in this
+    network: a hostile one can point there to have what answers stored as a page."""
+    return urlparse(url).hostname != urlparse(root).hostname and is_private(url) and not is_private(root)
+
 
 def pages_to_watch(root, urls):
     """The URLs found on a site, always in the same order, the root and its scheme first:
@@ -164,7 +172,7 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
             p = urlparse(full)
         except ValueError:
             continue  # "http://[x": one broken link used to lose all the others
-        if not utils.is_same_site(p.netloc, root_netloc):
+        if not utils.is_site_url(full, root_netloc):
             continue
         # very basic deny rules
         if any(x in p.path.lower() for x in ['/login', '/admin', '/signup', '/search']):
@@ -478,6 +486,10 @@ class SiteWatcher:
             if not self._allowed(parser, ua, url):
                 counts['blocked'] += 1
                 db.set_page_status(page_id, 'blocked by robots.txt')
+                continue
+            if not utils.is_site_url(url, urlparse(root).netloc) or leads_inside(root, url):
+                counts['unreadable'] += 1
+                db.set_page_status(page_id, 'not read (leads into this network)')
                 continue
             # call ArchiveBox. Every request to the site waits out its crawl delay,
             # not only the homepage one. Without ArchiveBox no request is made

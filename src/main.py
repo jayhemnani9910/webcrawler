@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 from logging.handlers import RotatingFileHandler
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -22,12 +23,17 @@ root.setLevel(logging.INFO)
 root.addHandler(handler)
 
 
+def printable(text):
+    """text without control characters: a page could send the terminal commands."""
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text)
+
+
 def format_search_hit(row):
     """One line per hit: version id, time, page url, snippet without the FTS
     <b> markers or line breaks."""
     snippet = (row['snippet'] or '').replace('<b>', '').replace('</b>', '')
     snippet = ' '.join(snippet.split())
-    return f"{row['page_version_id']}  {row['archived_at']}  {row['url'] or '?'}  {snippet}"
+    return printable(f"{row['page_version_id']}  {row['archived_at']}  {row['url'] or '?'}  {snippet}")
 
 
 def format_change(row):
@@ -36,14 +42,14 @@ def format_change(row):
     lines += ['  - ' + line for line in (row['removed_text'] or '').splitlines()]
     lines += ['  + ' + line for line in (row['added_text'] or '').splitlines()]
     lines += ['  + image ' + url for url in json.loads(row['new_image_urls'] or '[]')]
-    return '\n'.join(lines)
+    return printable('\n'.join(lines))
 
 
 def print_unread_pages(cur, site_id):
     """How many pages of a site were not read, by reason."""
     for r in cur.execute("SELECT status, COUNT(*) AS n FROM Pages WHERE site_id=? AND status NOT IN ('archived', 'pending')"
                          " GROUP BY status ORDER BY n DESC", (site_id,)).fetchall():
-        print(f"     {r['n']} {r['status']}")
+        print(printable(f"     {r['n']} {r['status']}"))
 
 
 def number(low, high):

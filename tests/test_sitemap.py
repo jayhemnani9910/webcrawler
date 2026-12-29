@@ -94,3 +94,20 @@ def test_which_address_of_a_page_is_kept():
     assert list(crawler.pages_to_watch(root, set())) == []
     assert set(crawler.pages_to_watch(root, {root, 'http://t.example/a', 'http://other.t.example/b'})) == {
         root, 'https://t.example/a', 'http://other.t.example/b'}
+
+
+def test_links_that_only_look_like_the_site():
+    html = ''.join('<a href="%s">x</a>' % h for h in (
+        r'file://localhost\..\.t.example/../../etc/passwd', r'http://127.0.0.1:80\.t.example/../../status',
+        'ftp://t.example/a', 'javascript:alert(1)', '/ok', 'http://sub.t.example/ok'))
+    assert set(crawler.extract_internal_links(html, 'http://t.example', 't.example')) == {
+        'http://t.example/ok', 'http://sub.t.example/ok'}
+
+
+def test_a_subdomain_inside_this_network_is_not_read(monkeypatch):
+    monkeypatch.setattr(crawler, 'is_private', lambda url: '//in.' in url or '//home.' in url)
+    fetched = _serve(monkeypatch, {})
+    crawler.parse_sitemap_urls('https://t.example', 'Sitemap: https://in.t.example/s.xml')
+    assert not any('//in.' in url for url in fetched)
+    assert crawler.leads_inside('https://t.example', 'https://in.t.example/')
+    assert not crawler.leads_inside('https://home.example', 'https://in.home.example/')  # a private site may

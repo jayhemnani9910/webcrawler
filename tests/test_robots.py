@@ -44,3 +44,11 @@ def test_a_hostile_pattern_is_quick():
 
 def test_a_group_without_a_name_is_nobodys():
     assert Rules('User-agent: /bot\nDisallow: /\n\nUser-agent: *\nDisallow: /x').can_fetch('Bot', 'https://r.example/')
+
+
+def test_many_agents_and_rules_stay_small():
+    text = ''.join('User-agent: a%d\n' % (i % 50) for i in range(4000)) + 'User-agent: *\n' + 'Disallow: /x\n' * 4000
+    rules = Rules(text + 'User-agent: *\nAllow: /x/y\nCrawl-delay: 3\n')
+    assert sum(len(blocks) for blocks in rules._blocks.values()) == 52
+    assert not rules.can_fetch('bot', 'https://r.example/x') and rules.can_fetch('bot', 'https://r.example/x/y')
+    assert rules.crawl_delay('bot') == 3 and not rules.can_fetch('a7', 'https://r.example/x/y')

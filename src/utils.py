@@ -169,7 +169,8 @@ def link_base(soup, url: str) -> str:
     """The address relative links on a page start from: its <base href>, or url."""
     tag = soup.find('base', href=True)
     try:
-        return urljoin(url, tag['href']) if tag else url
+        # A very long one, repeated in front of every image, filled the memory.
+        return urljoin(url, tag['href']) if tag and len(tag['href']) <= 2000 else url
     except ValueError:
         return url
 
@@ -180,20 +181,25 @@ def image_name(url: str) -> str:
     return path if re.search(r'\.(jpe?g|png|gif|webp|avif|svg|ico)$', path, re.I) else url
 
 
+# Images kept per page.
+MAX_IMAGES = 2000
+
+
 def extract_image_urls(html: str, base_url: str) -> list:
     soup = BeautifulSoup(html, 'lxml')
     base_url = link_base(soup, base_url)
-    imgs = []
+    imgs = {}  # a dict for its order, without doubles
     for img in soup.find_all('img'):
+        if len(imgs) >= MAX_IMAGES:
+            break
         src = img.get('src')
         if not src:
             continue
         try:
-            imgs.append(urljoin(base_url, src))
+            imgs[urljoin(base_url, src)] = True
         except ValueError:
             continue  # "http://[x": it used to end the crawl of the whole site
-    # dedupe
-    return list(dict.fromkeys(imgs))
+    return list(imgs)
 
 # Above this many lines, old and new together, compute_diff takes the quick way.
 MAX_DIFF_LINES = 4000
@@ -241,3 +247,11 @@ def is_same_site(netloc: str, root_netloc: str) -> bool:
     netloc = (netloc or '').lower()
     root_netloc = (root_netloc or '').lower().removeprefix('www.')
     return netloc == root_netloc or netloc.endswith('.' + root_netloc)
+
+
+def is_site_url(url: str, root_netloc: str) -> bool:
+    """True for an http(s) address on the site. A browser reads "\\" as "/", so
+    "http://127.0.0.1\\.example.com" is 127.0.0.1 and not a part of example.com;
+    a file:// link had this machine's own files stored as pages."""
+    p = urlparse(url)
+    return p.scheme in ('http', 'https') and '\\' not in p.netloc and is_same_site(p.netloc, root_netloc)

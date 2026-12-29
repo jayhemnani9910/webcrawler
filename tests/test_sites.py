@@ -774,3 +774,40 @@ def test_a_snapshot_does_not_say_there_was_no_redirect(web, monkeypatch):
     monkeypatch.setattr(crawler, 'archive_url', lambda url: {})
     crawler.SiteWatcher().run_cycle()
     assert sent == []
+
+
+def test_a_page_inside_this_network_is_not_read(web, monkeypatch):
+    root, inside = 'https://pub.example', 'https://in.pub.example/router'
+    web[root] = (200, _html('Home') + '<a href="%s">x</a>' % inside)
+    web[inside] = (200, _html('Secret'))
+    monkeypatch.setattr(crawler, 'is_private', lambda url: '//in.' in url)
+    _sites_crawl(root)
+    assert _all('SELECT status FROM Pages WHERE url="%s"' % inside) == [('not read (leads into this network)',)]
+    assert len(_all('SELECT * FROM PageVersions')) == 1
+
+
+def test_verify_sees_rows_with_an_id_below_one(web):
+    from src import envelope
+    web['https://low.example/a'] = (200, _html('A'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://low.example/a', only_page=True)
+    sw.run_cycle()
+    conn = db.get_conn()
+    conn.execute("UPDATE PageVersions SET id=-5, content_text='forged'")
+    conn.commit()
+    conn.close()
+    counts, failures = envelope.verify_all()
+    assert counts['checked'] == 1 and [f[0] for f in failures] == [-5]
+
+
+def test_no_terminal_commands_from_a_page():
+    from src.main import format_change
+    row = {'detected_at': '2026-12-29T01:02:03', 'url': 'u', 'removed_text': 'a\x1b]52;c;eA==\x07b', 'added_text': 'é\tc\x9b1m',
+           'new_image_urls': None}
+    assert format_change(row) == '2026-12-29 01:02 UTC  u\n  - a]52;c;eA==b\n  + é\tc1m'
+
+
+def test_images_with_a_huge_base_stay_small():
+    html = '<base href="http://x.example/%s/">' % ('a' * 100_000) + ''.join('<img src="%d.png">' % i for i in range(5000))
+    images = utils.extract_image_urls(html, 'http://t.example/')
+    assert len(images) == utils.MAX_IMAGES and images[0] == 'http://t.example/0.png'

@@ -37,35 +37,45 @@ def _fits(pattern, path):
 
 class Rules:
     def __init__(self, text):
-        self._groups = {}  # agent -> {'rules': [(allowed, pattern)], 'delay': float or None}
-        agents, in_rules = [], False
+        # agent -> the blocks of the file that name it. The blocks are shared, not
+        # copied per agent: 84 KB of repeated agents and rules grew to 16 million rules.
+        self._blocks = {}
+        self._merged = {}
+        block = None
         for line in (text or '').lstrip('\ufeff').splitlines():
             name, _, value = line.partition('#')[0].partition(':')
             name, value = name.strip().lower(), value.strip()
             if name == 'user-agent':
-                if in_rules:
-                    agents, in_rules = [], False
-                agents.append(self._groups.setdefault(value.lower(), {'rules': [], 'delay': None}))
+                if block is None or block['begun']:
+                    block = {'rules': [], 'delay': None, 'begun': False}
+                blocks = self._blocks.setdefault(value.lower(), [])
+                if not blocks or blocks[-1] is not block:
+                    blocks.append(block)
+            elif block is None:
+                continue
             elif name in ('allow', 'disallow'):
-                in_rules = True
+                block['begun'] = True
                 if value:
-                    for group in agents:
-                        group['rules'].append((name == 'allow', _norm(value)))
+                    block['rules'].append((name == 'allow', _norm(value)))
             elif name == 'crawl-delay':
-                in_rules = True
+                block['begun'] = True
                 try:
                     delay = float(value)
                 except ValueError:
                     continue
                 if math.isfinite(delay) and delay >= 0:
-                    for group in agents:
-                        group['delay'] = delay
+                    block['delay'] = delay
 
     def _group(self, user_agent):
         """The group naming this agent most closely, else the one for *."""
-        token = user_agent.split('/')[0].lower()
-        named = [a for a in self._groups if a != '*' and a.split('/')[0] and a.split('/')[0] in token]
-        return self._groups.get(max(named, key=len) if named else '*')
+        if user_agent not in self._merged:
+            token = user_agent.split('/')[0].lower()
+            named = [a for a in self._blocks if a != '*' and a.split('/')[0] and a.split('/')[0] in token]
+            blocks = self._blocks.get(max(named, key=len) if named else '*')
+            delays = [b['delay'] for b in blocks or [] if b['delay'] is not None]
+            self._merged[user_agent] = blocks and {'rules': [r for b in blocks for r in b['rules']],
+                                                   'delay': delays[-1] if delays else None}
+        return self._merged[user_agent]
 
     def crawl_delay(self, user_agent):
         group = self._group(user_agent)
