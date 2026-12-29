@@ -716,13 +716,16 @@ def insert_change(old_vid, new_vid, added_text, removed_text, new_image_urls):
         _insert_change(conn.cursor(), old_vid, new_vid, added_text, removed_text, new_image_urls)
 
 
-def recent_changes(site_id=None, limit=20, offset=0):
-    """Detected changes, newest first, each with its page's url and site_id."""
+def recent_changes(site_id=None, limit=20, offset=0, chars=10**9):
+    """Detected changes, newest first, each with its page's url and site_id, and at
+    most so many chars of the added and of the removed text."""
     where, params = (' WHERE pv.site_id=?', (site_id,)) if site_id is not None else ('', ())
     conn = get_conn()
     rows = conn.execute(
-        "SELECT c.*, pv.site_id, pv.page_id, p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
-        " LEFT JOIN Pages p ON p.id=pv.page_id" + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
+        "SELECT c.id, c.page_version_old_id, c.page_version_new_id, c.new_image_urls, c.detected_at,"
+        " substr(c.added_text, 1, ?) AS added_text, substr(c.removed_text, 1, ?) AS removed_text,"
+        " pv.site_id, pv.page_id, p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
+        " LEFT JOIN Pages p ON p.id=pv.page_id" + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?", (chars, chars, *params, limit, offset)).fetchall()
     conn.close()
     return rows
 

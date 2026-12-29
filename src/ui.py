@@ -434,6 +434,19 @@ CHANGES_TMPL = _page('Changes', '''
 ''')
 
 CHANGES_PER_PAGE = 20
+# Of the added and of the removed text of one change. Whole, 20 rewritten pages of
+# 5 MB took more memory than a small machine has.
+CHANGE_CHARS = 100_000
+
+
+def _listed_changes(site_id, limit, offset=0):
+    """db.recent_changes with very long texts cut, which the last line then says."""
+    changes = [dict(r) for r in db.recent_changes(site_id, limit, offset, CHANGE_CHARS + 1)]
+    for c in changes:
+        for part in ('added_text', 'removed_text'):
+            if len(c[part] or '') > CHANGE_CHARS:
+                c[part] = c[part][:CHANGE_CHARS] + '\n(cut here, the stored versions have all of it)'
+    return changes
 
 
 def _site_or_404(site_id):
@@ -449,7 +462,7 @@ def changes_view(site_id=None):
     site = _site_or_404(site_id) if site_id is not None else None
     page = min(max(request.args.get('page', 1, type=int), 1), 10000)
     # One extra row tells whether there is an older page.
-    rows = db.recent_changes(site_id, CHANGES_PER_PAGE + 1, (page - 1) * CHANGES_PER_PAGE)
+    rows = _listed_changes(site_id, CHANGES_PER_PAGE + 1, (page - 1) * CHANGES_PER_PAGE)
     changes = [{**r, 'images': json.loads(r['new_image_urls'] or '[]')} for r in rows[:CHANGES_PER_PAGE]]
     return render_template_string(CHANGES_TMPL, site=site, changes=changes, page=page, more=len(rows) > CHANGES_PER_PAGE)
 
@@ -470,7 +483,7 @@ def feed():
         el.text = text and re.sub('[^\\t\\n\\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]', '', text)
 
     root = ET.Element('{%s}feed' % atom)
-    rows = db.recent_changes(site_id, 50)
+    rows = _listed_changes(site_id, 50)
     add(root, 'title', 'Changes on ' + db.site_name(site) if site else 'Website Watcher changes')
     # Ids without the address this was read at: from another one, all would be new.
     ids = 'tag:localhost,2026:website-watcher/'

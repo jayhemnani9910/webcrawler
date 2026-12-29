@@ -3,7 +3,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from src import db
+from src import db, ui
 from src.ui import app
 
 ATOM = '{http://www.w3.org/2005/Atom}'
@@ -69,3 +69,11 @@ def test_feed_links_are_https_behind_a_proxy_that_is(client):
     for proto, scheme in (('https', 'https'), ('https, http', 'https'), ('http', 'http')):
         feed = ET.fromstring(client.get('/feed.atom', headers={'X-Forwarded-Proto': proto}).data)
         assert [e.get('href').partition(':')[0] for e in feed.iter(ATOM + 'link')] == [scheme] * 2
+
+
+def test_a_very_long_change_is_cut_and_says_so(client, monkeypatch):
+    _change('https://c1.example', 'old\n' * 10, 'new\n' * 3)
+    monkeypatch.setattr(ui, 'CHANGE_CHARS', 20)
+    for path in ('/changes', '/feed.atom'):
+        text = client.get(path).get_data(as_text=True)
+        assert text.count('- old') == 5 and text.count('+ new') == 3 and text.count('cut here') == 1
