@@ -1311,3 +1311,81 @@ def test_watches_on_one_slow_host_let_other_hosts_go_first(web, monkeypatch):
         sw.add_site(url, only_page=True)
     sw.run_cycle()
     assert [u[-1] for u in order] == ['1', '1', '2', '2', '3']
+
+
+def test_letters_misread_by_an_older_version_are_no_change(web):
+    url = 'https://old.example/a'
+    web[url] = (200, _html('Bread costs £5 today') + '<p>Milk £2</p>')
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    conn = db.get_conn()
+
+    def as_before():
+        conn.execute("UPDATE PageVersions SET read_as=NULL, read_from=NULL, content_hash='x',"
+                     " content_text='Bread costs Â£5 today\nMilk Â£2' WHERE id=(SELECT MAX(id) FROM PageVersions)")
+        conn.commit()
+    as_before()
+    sw.run_cycle()
+    assert _all('SELECT * FROM Changes') == [] and '£2' in _all('SELECT content_text FROM PageVersions ORDER BY id')[-1][0]
+    as_before()
+    web[url] = (200, _html('Bread costs £6 today') + '<p>Milk £2</p>')
+    sw.run_cycle()
+    conn.close()
+    assert _all('SELECT added_text, removed_text FROM Changes') == [('Bread costs £6 today', 'Bread costs £5 today')]
+
+
+def test_a_product_sent_on_to_the_homepage_is_gone(web, monkeypatch):
+    url, final = 'https://shop2.example/item', ['https://shop2.example/item']
+    monkeypatch.setattr(crawler, 'http_get', lambda *a, **k: (
+        200, {'content-type': 'text/html', 'x-final-url': final[0]}, _html('At ' + final[0])))
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.add_site('https://shop2.example/index.html', only_page=True)
+    sw.run_cycle()
+    final[0] = 'https://new.example/'
+    sw.run_cycle()
+    assert _all('SELECT * FROM Changes WHERE page_version_new_id IN (SELECT id FROM PageVersions WHERE page_id=1)') == []
+    assert _all('SELECT status FROM Pages WHERE id=1') == [('redirects to https://new.example/',)]
+
+
+def test_a_304_tells_that_a_page_does_not_redirect(web, monkeypatch):
+    url = 'https://etag.example/a'
+    web[url] = (200, _html('A'))
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    conn = db.get_conn()
+    conn.execute('UPDATE PageVersions SET read_as=NULL, read_from=NULL')
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(crawler, 'http_get', lambda *a, **k: (304, {'x-final-url': url}, ''))
+    sw.run_cycle()
+    assert _all('SELECT read_as, read_from FROM PageVersions') == [(None, '')]
+
+
+def test_www_lost_by_an_older_version_comes_back(web):
+    conn = db.get_conn()
+    conn.execute("INSERT INTO Sites (id, root_url, normalized_root) VALUES (1, 'https://www.w.example', 'https://w.example')")
+    conn.execute("INSERT INTO Pages (site_id, url, normalized_url) VALUES (1, 'https://w.example', 'https://w.example/')")
+    conn.commit()
+    assert db.add_site('https://www.w.example', 'https://www.w.example') == 1
+    assert _all('SELECT normalized_root FROM Sites') == [('https://www.w.example',)]
+    conn.execute("UPDATE Sites SET normalized_root='https://w.example'")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    assert _all('SELECT normalized_root FROM Sites') == [('https://www.w.example',)]
+
+
+def test_a_read_only_database_is_no_good_crawl(web, monkeypatch):
+    sw = crawler.SiteWatcher()
+    real = db.get_conn
+
+    def read_only():
+        conn = real()
+        conn.execute('PRAGMA query_only=1')
+        return conn
+    monkeypatch.setattr(db, 'get_conn', read_only)
+    with pytest.raises(sqlite3.OperationalError, match='readonly'):
+        sw.run_cycle()

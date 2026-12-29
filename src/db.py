@@ -36,6 +36,17 @@ def writing():
         conn.close()
 
 
+def check_writable():
+    """Raises sqlite3.OperationalError when the database is read-only: a crawl then
+    stored nothing and still looked like a good one."""
+    try:
+        with writing() as conn:
+            conn.execute('UPDATE Sites SET status=status WHERE 0')
+    except sqlite3.OperationalError as e:
+        if 'readonly' in str(e):
+            raise
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = get_conn()
@@ -280,6 +291,12 @@ def _complete_roots(conn):
             conn.execute("DELETE FROM Pages WHERE site_id=? AND url NOT LIKE '%://_%' AND id NOT IN (SELECT page_id FROM PageVersions)", (site_id,))
         except ValueError:
             pass  # no address to repair it from
+    # "https://www.a.com" was stored as "https://a.com", where some sites do not answer.
+    for site_id, url, root in conn.execute('SELECT id, root_url, normalized_root FROM Sites WHERE discover=1'
+                                           ' AND id NOT IN (SELECT site_id FROM PageVersions WHERE site_id IS NOT NULL)').fetchall():
+        if url and root and utils.normalize_root(url) == root.replace('://', '://www.', 1):
+            conn.execute('UPDATE Sites SET normalized_root=? WHERE id=?', (utils.normalize_root(url), site_id))
+            conn.execute('DELETE FROM Pages WHERE site_id=?', (site_id,))
     conn.commit()
 
 
@@ -399,7 +416,7 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
             site_id = row['id']
             if replace and row['normalized_root'] != normalized_root and not (
                     cur.execute("SELECT 1 FROM PageVersions WHERE site_id=?", (site_id,)).fetchone()
-                    or cur.execute("SELECT 1 FROM Sites WHERE root_url=?", (root_url,)).fetchone()):
+                    or cur.execute("SELECT 1 FROM Sites WHERE root_url=? AND id!=?", (root_url, site_id)).fetchone()):
                 # Nothing was ever read there: the first address was the wrong one, say
                 # https:// for a site that only answers on http://.
                 cur.execute("UPDATE Sites SET root_url=?, normalized_root=? WHERE id=?", (root_url, normalized_root, site_id))

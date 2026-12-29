@@ -205,6 +205,26 @@ def compile_ignore_patterns(patterns: str) -> list:
     return compiled
 
 
+def read_right(old: str, misread: str, text: str) -> str:
+    """old, a stored text with misread letters, as it should have been. misread is
+    text, what the page says now, with the letters misread in the same way."""
+    if old == misread:
+        return text
+    wrong, right = misread.splitlines(), text.splitlines()
+    known = dict(zip(wrong, right)) if len(wrong) == len(right) else {}
+    lines = []
+    for line in old.splitlines():
+        if line not in known:
+            for charset in ('cp1252', 'latin-1', 'cp1254'):
+                try:
+                    known[line] = line.encode(charset).decode('utf-8')
+                    break
+                except UnicodeError:
+                    pass
+        lines.append(known.get(line, line))
+    return '\n'.join(lines)
+
+
 def drop_ignored(text: str, compiled: list) -> str:
     """text without what the patterns match, for comparing two versions. Lines
     left blank go too, so an ignored line that comes and goes is no change."""

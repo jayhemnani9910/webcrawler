@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 from logging.handlers import RotatingFileHandler
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -221,7 +222,10 @@ def main():
                     for url in urls:
                         print(printable(f'  {url}'))
         if args.once:
-            job()
+            try:
+                job()
+            except sqlite3.OperationalError as e:
+                sys.exit(f'run: the database {db.DB_PATH} cannot be used: {e}')
             return
         # run immediately then every 2 hours
         sched = BlockingScheduler()

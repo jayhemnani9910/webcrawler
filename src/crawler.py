@@ -23,7 +23,7 @@ except Exception:
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, get as http_get, get_file, is_private, within
+from .http_client import FINAL_URL, get as http_get, get_file, is_private, misread, within
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -592,6 +592,8 @@ class SiteWatcher:
                         self._page_gone(row, last_ver, 'redirects to %s' % resp_headers[FINAL_URL], archived_at)
                         continue
                     counts['fetched'] += 1
+                    if last_ver and last_ver['read_from'] is None:
+                        db.set_read(last_ver['id'], last_ver['read_as'], self._read_from(site_row, url, resp_headers))
                     db.mark_page_archived(page_id, archived_at)
                     continue
                 else:
@@ -608,17 +610,7 @@ class SiteWatcher:
                             'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
-                if site_row['css_selector']:
-                    # Plain text has no elements: "Maintenance" is not the new price.
-                    text = '' if plain else utils.extract_page_text(html, site_row['css_selector'])
-                elif not site_row['whole_page']:
-                    text = utils.extract_readable_text(html)
-                elif plain:
-                    text = '\n'.join(line.strip() for line in html.splitlines() if line.strip())
-                else:
-                    # In a browser, which slide of a carousel shows depends on the
-                    # moment it is read. A selector says that this part matters.
-                    text = utils.extract_page_text(html, mark_hidden=not site_row['use_browser'])
+                text = self._text_of(site_row, html, plain)
             except Exception as e:
                 logger.exception('Failed to extract readable text for %s: %s', url, e)
                 counts['failed'] += 1
@@ -656,6 +648,12 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
+            if last_ver and not last_ver['read_as'] and not from_archive and not html.isascii() and 'charset' not in content_type:
+                # Stored by an older version, which misread such pages. Only what is
+                # different beyond that is a change.
+                before = utils.read_right(last_ver['content_text'], self._text_of(site_row, misread(html), plain), text)
+                old_seen = utils.drop_ignored(before, ignore)
+                reread = reread or old_seen == new_seen
             # Sign the page, time and previous version together with the text's hash.
             record = envelope.build(url, archived_at, h, images, last_ver['content_hash_chain'] if last_ver else None)
             chain = utils.hash_text(record)
@@ -722,6 +720,7 @@ class SiteWatcher:
             if not mine:
                 logger.warning('Another crawl is still running, skipping this one')
                 return False
+            db.check_writable()
             send_queued_webhooks()
             self._crawl_active_sites()
             send_queued_webhooks()
@@ -810,10 +809,26 @@ class SiteWatcher:
         netloc = urlparse(site_row['normalized_root']).netloc
         if utils.same_address(final_url, url, netloc):
             return False  # older databases can hold the http:// and https:// of a page as two
+        target = urlparse(final_url)
+        if last_ver and target.path in ('', '/') and not target.query and urlparse(url).path not in ('', '/'):
+            return True  # a product no longer sold, say, sent on to a homepage, here or on another domain
         other = db.find_page(site_row['id'], utils.normalize_url(final_url, netloc))
         # Whatever that page's status says, it answered just now. Only one that may not
         # be read is no use as the place to watch this text.
         return bool(other and other['id'] != page_row['id'] and other['status'] != 'blocked by robots.txt')
+
+    @staticmethod
+    def _text_of(site_row, html, plain):
+        if site_row['css_selector']:
+            # Plain text has no elements: "Maintenance" is not the new price.
+            return '' if plain else utils.extract_page_text(html, site_row['css_selector'])
+        if not site_row['whole_page']:
+            return utils.extract_readable_text(html)
+        if plain:
+            return '\n'.join(line.strip() for line in html.splitlines() if line.strip())
+        # In a browser, which slide of a carousel shows depends on the moment it is
+        # read. A selector says that this part matters.
+        return utils.extract_page_text(html, mark_hidden=not site_row['use_browser'])
 
     @staticmethod
     def _without_twins(rows, root):

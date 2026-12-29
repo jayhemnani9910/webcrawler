@@ -66,6 +66,16 @@ def decode(body: bytes, content_type: str, charset: Optional[str], guess) -> str
         return body.decode(guess() or 'cp1252', 'replace')
 
 
+def misread(html: str) -> str:
+    """html as versions before read_as existed had it, when the server named no charset:
+    the guess took "£5" in a UTF-8 page for "Â£5"."""
+    body = html.encode('utf-8', 'replace')
+    try:
+        return body.decode(requests.compat.chardet.detect(body)['encoding'] or 'latin-1', 'replace')
+    except LookupError:
+        return html
+
+
 def is_private(url: str) -> bool:
     """True when url's host is, or resolves to, an address off the public internet."""
     try:
