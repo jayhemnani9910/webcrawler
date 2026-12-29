@@ -163,7 +163,7 @@ def with_login(root, url):
     to http://, where it could be read on the way."""
     r, u = urlparse(root), urlparse(url)
     login, at, host = r.netloc.rpartition('@')
-    if not at or '@' in u.netloc or utils.ascii_host(u.netloc).removeprefix('www.') != utils.ascii_host(host).removeprefix('www.') or (r.scheme, u.scheme) == ('https', 'http'):
+    if not at or '@' in u.netloc or utils.site_host(u.netloc) != utils.site_host(host) or (r.scheme, u.scheme) == ('https', 'http'):
         return url
     return u._replace(netloc=login + at + u.netloc).geturl()
 
@@ -172,9 +172,9 @@ def pages_to_watch(root, urls):
     """The URLs found on a site, always in the same order, the root and its scheme first:
     of two addresses for one page (http and https) the first is kept. On an https:// site
     its own http:// links, from an old sitemap say, become https://."""
-    scheme, host = urlparse(root).scheme, urlparse(root).netloc.rpartition('@')[2].removeprefix('www.')
+    scheme, host = urlparse(root).scheme, utils.site_host(urlparse(root).netloc)
     for u in sorted(urls, key=lambda u: (u != root, not u.startswith(scheme + ':'), u)):
-        if root.startswith('https://') and u.startswith('http://') and urlparse(u).netloc.removeprefix('www.') == host:
+        if root.startswith('https://') and u.startswith('http://') and utils.site_host(urlparse(u).netloc) == host:
             u = 'https' + u[4:]
         yield with_login(root, u)
 
@@ -401,7 +401,7 @@ class SiteWatcher:
         # Already watched under its other name (with or without www.)? Keep to that
         # one: pages are stored under it, and a second name stored them all twice.
         root = site['normalized_root']
-        host = urlparse(root).netloc.rpartition('@')[2].removeprefix('www.')
+        host = utils.site_host(urlparse(root).netloc)
         # initial discovery
         # fetch robots.txt and homepage and extract a few internal links
         crawl_delay = 1
@@ -472,7 +472,7 @@ class SiteWatcher:
         'blocked' (disallowed by robots.txt)."""
         counts = {'fetched': 0, 'failed': 0, 'unreadable': 0, 'blocked': 0}
         root = site_row['normalized_root']
-        host = urlparse(root).netloc.rpartition('@')[2].removeprefix('www.')
+        host = utils.site_host(urlparse(root).netloc)
         site_id = site_row['id']
         # load robots and crawl_delay
         robots_txt = site_row['robots_txt'] or ''
@@ -555,7 +555,7 @@ class SiteWatcher:
             # check robots for this specific url; help.example.com has rules of its own
             ua = site_row['user_agent'] or USER_AGENT
             origin = '%s://%s' % urlparse(url)[:2]
-            if urlparse(url).netloc.rpartition('@')[2].lower().removeprefix('www.') == host.lower():
+            if utils.site_host(urlparse(url).netloc) == host:
                 origin = None  # the site itself
             if origin not in rules:
                 text = fetch_robots(origin, ua)
@@ -782,7 +782,7 @@ class SiteWatcher:
         # host, each waiting for the one before, held up all others.
         ids, turns = [], Counter()
         for r in cur.execute("SELECT id, normalized_root FROM Sites WHERE active=1").fetchall():
-            host = urlparse(r['normalized_root'] or '').netloc.rpartition('@')[2].removeprefix('www.')
+            host = utils.site_host(urlparse(r['normalized_root'] or '').netloc)
             ids.append((turns[host], r['id']))
             turns[host] += 1
         ids = [site_id for _, site_id in sorted(ids)]

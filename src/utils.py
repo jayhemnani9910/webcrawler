@@ -43,6 +43,12 @@ def ascii_host(netloc: str) -> str:
         return login + at + netloc
 
 
+def site_host(netloc: str) -> str:
+    """The host by which a site is known, however it is spelled: without the login and
+    a leading "www.", with its port."""
+    return ascii_host(netloc or '').rpartition('@')[2].removeprefix('www.')
+
+
 def without_usual_port(url: str, root_netloc: str = '') -> str:
     """https://host:443/a, as some sites behind a proxy write their links, is
     https://host/a. Not on a site that is stored with that port itself."""
@@ -73,7 +79,7 @@ def normalize_url(url: str, root_netloc: str) -> str:
     # blog.example.com/about and example.com/about one normalized_url, and the
     # unique key on it dropped the second page.
     # Nor does a login count: a page's own links do not repeat it.
-    if netloc_cmp.rpartition('@')[2].removeprefix('www.') == ascii_host(root_cmp).rpartition('@')[2].removeprefix('www.'):
+    if site_host(netloc_cmp) == site_host(root_cmp):
         netloc = root_netloc
     return urlunparse((scheme, netloc, path.rstrip('/') or '/', '', query, ''))
 
@@ -389,7 +395,7 @@ def is_same_site(netloc: str, root_netloc: str) -> bool:
     subdomain arm needs the leading dot.
     """
     netloc = ascii_host(netloc or '').rpartition('@')[2]
-    root_netloc = ascii_host(root_netloc or '').rpartition('@')[2].removeprefix('www.')
+    root_netloc = site_host(root_netloc)
     return netloc == root_netloc or netloc.endswith('.' + root_netloc)
 
 

@@ -1817,6 +1817,17 @@ def test_the_login_goes_to_the_site_itself_and_nowhere_else():
         assert crawler.with_login('http://u:p@münchen.example', link) == link.replace('://', '://u:p@')
 
 
+def test_a_name_with_an_umlaut_is_the_same_site_in_both_spellings(web, monkeypatch):
+    """While robots.txt could not be read, its own links counted as another host's."""
+    root, prices = 'https://südshop.example', 'https://xn--sdshop-3ya.example/prices'
+    monkeypatch.setattr(crawler, 'fetch_robots', lambda *a: None)
+    web[root] = (200, _html('Home') + '<a href="%s">p</a>' % prices)
+    web[prices] = (200, _html('Lamp 5'))
+    _sites_crawl(root)
+    assert dict(_all('SELECT url, status FROM Pages')) == {root: 'archived', prices: 'archived'}
+    assert list(crawler.pages_to_watch(root, [prices.replace('https', 'http')])) == [prices]
+
+
 def test_a_link_written_both_ways_is_one_of_the_thirty():
     root = 'https://u:p@both.example'
     html = ''.join('<a href="/%d">x</a><a href="https://both.example/%d">x</a>' % (i, i) for i in range(18)) + ''.join('<a href="/n%d">x</a>' % i for i in range(6))
