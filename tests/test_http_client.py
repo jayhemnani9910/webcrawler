@@ -270,3 +270,25 @@ def test_a_password_goes_out_as_browsers_send_it(monkeypatch, login):
     http_client.get('https://%s@h.example/' % login, retries=1)
     http_client.get('https://h.example/', retries=1)
     assert sent == ['Basic ' + base64.b64encode('bob:hasło/1'.encode()).decode(), None]
+
+
+@pytest.mark.parametrize('target, kept', [
+    ('https://www.h.example/b', True), ('https://h.example/b', True), ('http://h.example/b', False), ('https://sub.h.example/b', False),
+    ('https://www.h.example:8443/b', False), ('https://www.h.example.evil.example/b', False), ('https://wwwh.example/b', False),
+    ('https://h.example@evil.example/b', False), ('https://www.evil.example/b', False)])
+@pytest.mark.parametrize('start', ['h.example', 'www.h.example'])
+def test_the_password_follows_a_redirect_to_www_and_nowhere_else(monkeypatch, start, target, kept):
+    sent = {}
+
+    def send(self, request, **kwargs):
+        sent[request.url.partition('@')[0] if 'evil' in request.url else request.url] = 'Authorization' in request.headers
+        r = requests.Response()
+        r.url, r.request, r.raw, r.connection = request.url, request, io.BytesIO(b''), self
+        r.status_code = 302 if request.url.endswith('/a') else 200
+        if r.status_code == 302:
+            r.headers['Location'] = target
+        return r
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', send)
+    monkeypatch.setattr(http_client, 'is_private', lambda url: False)
+    http_client.get('https://u:p@%s/a' % start, retries=1)
+    assert list(sent.values()) == [True, kept]

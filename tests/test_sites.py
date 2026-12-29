@@ -1817,6 +1817,20 @@ def test_the_login_goes_to_the_site_itself_and_nowhere_else():
         assert crawler.with_login('http://u:p@münchen.example', link) == link.replace('://', '://u:p@')
 
 
+def test_a_link_written_both_ways_is_one_of_the_thirty():
+    root = 'https://u:p@both.example'
+    html = ''.join('<a href="/%d">x</a><a href="https://both.example/%d">x</a>' % (i, i) for i in range(18)) + ''.join('<a href="/n%d">x</a>' % i for i in range(6))
+    assert len(crawler.homepage_links(root, {}, html)) == 24
+
+
+def test_a_sitemap_named_with_http_is_read_with_the_login(monkeypatch):
+    asked = []
+    monkeypatch.setattr(crawler, 'get_file', lambda url, *a: asked.append(url) or (404, b''))
+    monkeypatch.setattr(crawler, 'is_private', lambda url: False)
+    crawler.parse_sitemap_urls('https://u:p@moved.example', 'Sitemap: http://moved.example/pages.xml')
+    assert asked[0] == 'https://u:p@moved.example/pages.xml'
+
+
 def test_a_site_behind_a_login_is_watched_whole(tmp_path, monkeypatch):
     class Site(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

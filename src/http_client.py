@@ -136,6 +136,13 @@ class LeadsInside(Exception):
     """A public site redirects into this machine or its network."""
 
 
+class _Session(requests.Session):
+    def should_strip_auth(self, old_url, new_url):
+        """requests drops the login when a redirect leads to another host. host and
+        www.host are one site, which a link between them does not leave either."""
+        return super().should_strip_auth(*(re.sub(r'^(https?://([^/?#@]*@)?)www\.', r'\1', url, flags=re.I) for url in (old_url, new_url)))
+
+
 def _get(url, **kwargs):
     def stop_at_the_door(r, *args, **kwargs):
         # Before the request goes there: a look at a router page can already do something.
@@ -143,11 +150,13 @@ def _get(url, **kwargs):
             target = urljoin(r.url, r.headers['location'])
             if is_private(target) and not is_private(url):
                 raise LeadsInside('redirects to the private address %s, not read' % target)
+    kwargs.update(stream=True, hooks={'response': [_drop_redirect_body, stop_at_the_door]})
     user, password = get_auth_from_url(url)
-    if user or password:
+    if not user and not password:
+        return requests.get(url, **kwargs)
+    with _Session() as session:
         # As browsers send it. requests takes Latin-1, and fails on a Polish password.
-        kwargs['auth'] = user.encode(), password.encode()
-    return requests.get(url, stream=True, hooks={'response': [_drop_redirect_body, stop_at_the_door]}, **kwargs)
+        return session.get(url, auth=(user.encode(), password.encode()), **kwargs)
 
 
 def get_file(url: str, user_agent: str, limit: int) -> Tuple[int, bytes]:

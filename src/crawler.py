@@ -119,7 +119,7 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
     seen = set()
     found = []
     while queue and len(seen) < MAX_SITEMAPS and len(found) < MAX_SITEMAP_URLS:
-        url = with_login(root_url, queue.pop(0))
+        url = next(pages_to_watch(root_url, [queue.pop(0)]))  # https:// and with the login, like a page
         if url in seen:
             continue
         seen.add(url)
@@ -184,7 +184,9 @@ def homepage_links(root, resp_headers, html):
     that is another domain: its links would all count as off-site."""
     root_netloc = urlparse(root).netloc
     base = utils.without_usual_port(resp_headers.get(FINAL_URL) or root, root_netloc)
-    return extract_internal_links(html, base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root, root_netloc, limit=30)
+    base = urlparse(base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root)
+    # Without the login: /a and https://host/a are one link of the 30.
+    return extract_internal_links(html, base._replace(netloc=base.netloc.rpartition('@')[2]).geturl(), root_netloc, limit=30)
 
 
 ACTION_LINK = re.compile(r'(^|&)(add-to-cart|add_to_wishlist|remove_item|_wpnonce|replytocom)=', re.I)
