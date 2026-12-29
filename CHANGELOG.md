@@ -63,7 +63,8 @@ There are no tagged releases yet.
 - A watched site could get files or services of this machine and its network stored as pages, through links that only look like its own, subdomains pointing inside, or scripts in browser mode.
 - A server that never finishes its answer, or sends a small one that unpacks to gigabytes, no longer holds up or crashes the crawl.
 - `verify` skipped versions with an id below 1.
-- With ArchiveBox installed, a link such as `/etc/passwd` on a watched site could have a file of this machine stored as the page's text.
+- With ArchiveBox installed, the text came from its snapshot: a page that was gone or redirected counted as changed, and a link such as `/etc/passwd` on a watched site could have a file of this machine stored as the page's text. The text is now always the live page's. `archive-index`, `archive-index-set` and `ARCHIVEBOX_INDEX_JSON` are gone with that.
+- Addresses with a password were handed to ArchiveBox, which passes them on to archive.org by default.
 - `run` catches up on a crawl that came due while the machine slept, and carries on after a failed or locked one.
 - A page that starts to redirect to a login form or to another watched page counts as gone, not as changed into that page.
 - robots.txt rules follow RFC 9309: the longest rule wins, and `*` and `$` work.
@@ -109,7 +110,7 @@ There are no tagged releases yet.
 ### Fixed
 - otsd-sim only reads and writes files inside its data dir, and `/stamp` takes hex hashes only.
 - `crawl_delay` set from the edit form is clamped to 0 to 3600 seconds.
-- ArchiveBox lookups match the exact URL, so a subpage no longer gets the site root's snapshot. Failed archives return nothing instead of an error dict, and each `archivebox` call times out after 300 seconds.
+- Each `archivebox` call times out after 300 seconds, and a failed one is no longer taken for a snapshot.
 - The crawl delay applies before every page request. A 401 or 403 on `robots.txt` means stay out.
 - Only `www.` folds into the root host. Other subdomains stay separate pages.
 - Search filters by site and month in SQL before the 200-row cap, and facets count all results.

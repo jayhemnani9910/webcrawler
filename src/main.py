@@ -96,9 +96,6 @@ def main():
     rmp = sub.add_parser('remove-site', help='delete a site and everything stored for it')
     rmp.add_argument('site_id', type=ROW_ID)
     rmp.add_argument('--yes', action='store_true', help='do not ask first')
-    sub.add_parser('archive-index')
-    ai = sub.add_parser('archive-index-set')
-    ai.add_argument('path')
     runp = sub.add_parser('run', help='crawl now, then every 2 hours')
     runp.add_argument('--once', action='store_true', help='crawl once and exit, for cron or a systemd timer')
     sub.add_parser('proof-worker')
@@ -184,15 +181,6 @@ def main():
             run_loop(interval_seconds=3600)
         except (KeyboardInterrupt, SystemExit):
             print('Proof worker shutting down')
-        return
-    if args.cmd == 'archive-index':
-        from .config import get_archive_index
-        print('archive index path:', get_archive_index() or '(not set)')
-        return
-    if args.cmd == 'archive-index-set':
-        from .config import set_archive_index
-        set_archive_index(args.path)
-        print('archive index path set to', args.path)
         return
     if args.cmd == 'web':
         from .ui import app

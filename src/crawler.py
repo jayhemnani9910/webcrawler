@@ -20,7 +20,7 @@ except ImportError:  # Windows
 
 from . import utils
 from . import db
-from .archivebox_interface import archive_url, archivebox_available, get_archived_html
+from .archivebox_interface import archive_url, archivebox_available
 from .http_client import FAILURE, FINAL_URL, TooSlow, get as http_get, get_file, is_private, within
 from . import browser, crypto_asym, envelope, robots
 
@@ -546,8 +546,6 @@ class SiteWatcher:
                 break
             self._current_page = page_id
             last_ver = db.latest_page_version(page_id)
-            archive_entry = None
-            from_archive = False
             if not utils.is_site_url(url, urlparse(root).netloc) or leads_inside(root, url):
                 counts['unreadable'] += 1
                 db.set_page_status(page_id, 'not read (leads into this network)')
@@ -575,107 +573,92 @@ class SiteWatcher:
             # not only the homepage one. Without ArchiveBox no request is made
             # here, so neither wait nor reset the clock, or the live fetch below
             # waits a second full delay for nothing.
-            meta = {}
-            if archive_failures < 2 and archivebox_available():
+            # Not an address with a login: ArchiveBox hands its addresses on to archive.org.
+            if archive_failures < 2 and '@' not in urlparse(url).netloc and archivebox_available():
                 self._maybe_sleep(host, crawl_delay)
+                meta = {}
                 try:
                     meta = archive_url(url)
                 except Exception as e:
                     logger.exception('archive_url failed for %s: %s', url, e)
                 # A broken or hung ArchiveBox took up to 20 minutes per page: after two
-                # failures in a row the rest of this site is fetched directly.
+                # failures in a row the rest of this site goes without.
                 archive_failures = 0 if meta else archive_failures + 1
                 self._last_request_time[host] = time.time()
-            archived_at = _now()
-            # try to locate HTML inside ArchiveBox output if metadata contains path
-            # fallback: fetch live content (less ideal)
-            html = ''
+            # The text is always the live page's: a snapshot does not say that the page
+            # is gone or redirects.
             validators = None
             plain = False
             final_url = url
-            # if ArchiveBox returned metadata dict, try to read archived HTML
-            # (not for a browser site: the snapshot can be the page before its scripts ran)
-            if isinstance(meta, dict) and meta and not site_row['use_browser']:
-                try:
-                    html, archive_entry = get_archived_html(url)
-                except Exception as e:
-                    logger.exception('get_archived_html failed for %s: %s', url, e)
-                    html, archive_entry = '', {}
-                if html:
-                    # The live page's old ETag says nothing about this text.
-                    validators = (None, None)
-                    from_archive = True
-            # if no archived HTML available, fall back to conditional live fetch (conservative)
-            if not html:
-                # Conditional GET with the validators the server gave last time.
-                # Sending our own archived_at as If-Modified-Since let a server whose
-                # file time is older than our clock answer 304 for changed content.
-                # Only once a version exists: without one there is nothing to compare.
-                etag = row['etag'] if last_ver else None
-                lm = row['last_modified'] if last_ver else None
-                if home and row['normalized_url'] == utils.normalize_url(root, urlparse(root).netloc):
-                    # Already read above, for its links.
-                    status, resp_headers, body = home
-                    archived_at = home_read_at
-                else:
+            # Conditional GET with the validators the server gave last time.
+            # Sending our own archived_at as If-Modified-Since let a server whose
+            # file time is older than our clock answer 304 for changed content.
+            # Only once a version exists: without one there is nothing to compare.
+            etag = row['etag'] if last_ver else None
+            lm = row['last_modified'] if last_ver else None
+            if home and row['normalized_url'] == utils.normalize_url(root, urlparse(root).netloc):
+                # Already read above, for its links.
+                status, resp_headers, body = home
+                archived_at = home_read_at
+            else:
+                self._maybe_sleep(host, crawl_delay)
+                status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
+                if status == 304 and last_ver and last_ver['read_from'] is not None and (
+                        self._read_from(site_row, url, resp_headers) != last_ver['read_from']):
+                    # It leads to another page than last time, which may well use the same ETag.
                     self._maybe_sleep(host, crawl_delay)
-                    status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
-                    if status == 304 and last_ver and last_ver['read_from'] is not None and (
-                            self._read_from(site_row, url, resp_headers) != last_ver['read_from']):
-                        # It leads to another page than last time, which may well use the same ETag.
-                        self._maybe_sleep(host, crawl_delay)
-                        status, resp_headers, body = fetch(url)
-                    # The signed time: not from before the wait, when nobody had seen this text.
-                    archived_at = _now()
-                    self._last_request_time[host] = time.time()
-                    if not self._settings_now(site_row, row):
-                        break  # removed meanwhile; its ids may be another site's by now
-                if status == 200:
-                    validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
-                content_type = (resp_headers.get('content-type') or '').lower()
-                if status == 200 and content_type and not is_text_page(content_type):
-                    # A linked PDF, image or zip: its bytes decoded as text are
-                    # not a page, and storing them made junk versions.
-                    logger.info('Skipping %s: content type %s is not a web page', url, content_type)
+                    status, resp_headers, body = fetch(url)
+                # The signed time: not from before the wait, when nobody had seen this text.
+                archived_at = _now()
+                self._last_request_time[host] = time.time()
+                if not self._settings_now(site_row, row):
+                    break  # removed meanwhile; its ids may be another site's by now
+            if status == 200:
+                validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
+            content_type = (resp_headers.get('content-type') or '').lower()
+            if status == 200 and content_type and not is_text_page(content_type):
+                # A linked PDF, image or zip: its bytes decoded as text are
+                # not a page, and storing them made junk versions.
+                logger.info('Skipping %s: content type %s is not a web page', url, content_type)
+                counts['unreadable'] += 1
+                db.set_page_status(page_id, 'not a web page')
+                continue
+            if status == 200 and body:
+                html = body
+                final_url = resp_headers.get(FINAL_URL) or url
+                if self._is_elsewhere(site_row, row, last_ver, final_url):
                     counts['unreadable'] += 1
-                    db.set_page_status(page_id, 'not a web page')
+                    self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
                     continue
-                if status == 200 and body:
-                    html = body
-                    final_url = resp_headers.get(FINAL_URL) or url
-                    if self._is_elsewhere(site_row, row, last_ver, final_url):
-                        counts['unreadable'] += 1
-                        self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
-                        continue
-                    plain = content_type.startswith('text/plain')
-                elif status == 304:
-                    # not modified
-                    if self._is_elsewhere(site_row, row, last_ver, resp_headers.get(FINAL_URL) or url):
-                        counts['unreadable'] += 1
-                        self._page_gone(row, last_ver, 'redirects to %s' % resp_headers[FINAL_URL], archived_at)
-                        continue
-                    counts['fetched'] += 1
-                    if last_ver and last_ver['read_from'] is None:
-                        db.set_read(last_ver['id'], last_ver['read_as'], self._read_from(site_row, url, resp_headers))
-                    db.mark_page_archived(page_id, archived_at)
+                plain = content_type.startswith('text/plain')
+            elif status == 304:
+                # not modified
+                if self._is_elsewhere(site_row, row, last_ver, resp_headers.get(FINAL_URL) or url):
+                    counts['unreadable'] += 1
+                    self._page_gone(row, last_ver, 'redirects to %s' % resp_headers[FINAL_URL], archived_at)
                     continue
+                counts['fetched'] += 1
+                if last_ver and last_ver['read_from'] is None:
+                    db.set_read(last_ver['id'], last_ver['read_as'], self._read_from(site_row, url, resp_headers))
+                db.mark_page_archived(page_id, archived_at)
+                continue
+            else:
+                logger.info('Fetch failed for %s (status %s), skipping', url, status)
+                if status in (404, 410):
+                    counts['unreadable'] += 1
+                    self._page_gone(row, last_ver, 'gone (%s)' % status, archived_at)
+                    if not last_ver and site_row['discover'] and page_id not in found and not row['typed']:
+                        # A dead link the site no longer has: nothing stored, nothing to watch.
+                        db.forget_page(page_id)
                 else:
-                    logger.info('No archived HTML and live fetch failed for %s (status %s), skipping', url, status)
-                    if status in (404, 410):
-                        counts['unreadable'] += 1
-                        self._page_gone(row, last_ver, 'gone (%s)' % status, archived_at)
-                        if not last_ver and site_row['discover'] and page_id not in found and not row['typed']:
-                            # A dead link the site no longer has: nothing stored, nothing to watch.
-                            db.forget_page(page_id)
-                    else:
-                        counts['failed'] += 1
-                        db.set_page_status(page_id, 'failed (%s)' % (
-                            'empty or over 5 MB' if status == 200 else status or resp_headers.get(FAILURE, 'no answer')),
-                            # Refused as one request too many: next time before the pages read in
-                            # this crawl, or a strict site serves the same ones every time, but
-                            # after those this crawl does not get to.
-                            checked=(begun + timedelta(microseconds=n)).isoformat() if status == 429 else None)
-                    continue
+                    counts['failed'] += 1
+                    db.set_page_status(page_id, 'failed (%s)' % (
+                        'empty or over 5 MB' if status == 200 else status or resp_headers.get(FAILURE, 'no answer')),
+                        # Refused as one request too many: next time before the pages read in
+                        # this crawl, or a strict site serves the same ones every time, but
+                        # after those this crawl does not get to.
+                        checked=(begun + timedelta(microseconds=n)).isoformat() if status == 429 else None)
+                continue
             try:
                 if site_row['css_selector']:
                     # Plain text has no elements: "Maintenance" is not the new price.
@@ -715,8 +698,7 @@ class SiteWatcher:
             new_seen = utils.drop_ignored(text, ignore)
             # A page read in a new way is not a changed page: store it, report nothing.
             read_as = db.reading_settings(site_row)
-            # A snapshot does not tell whether the page redirected.
-            read_from = None if from_archive else self._read_from(site_row, url, {FINAL_URL: final_url})
+            read_from = self._read_from(site_row, url, {FINAL_URL: final_url})
             reread = bool(last_ver and last_ver['read_as'] and last_ver['read_as'] != read_as)
             if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
                 if (last_ver['read_as'], last_ver['read_from']) != (read_as, read_from):
@@ -768,13 +750,6 @@ class SiteWatcher:
                     conn.execute('UPDATE PageVersions SET witness_tx_id=?, proof_path=?, proof_verified=? WHERE id=?', (witness, proof_path, 0, new_vid))
             except Exception as e:
                 logger.warning('No proof of time for version %s of %s: %s', new_vid, url, e)
-            # try to store archive provenance (best-effort)
-            try:
-                if archive_entry:
-                    with db.writing() as conn:
-                        conn.execute('UPDATE PageVersions SET archive_source=? WHERE id=?', (json.dumps(archive_entry), new_vid))
-            except Exception:
-                pass
             logger.info('Stored new PageVersion id=%s for page=%s', new_vid, page_id)
             if event:
                 event['new_version_id'] = new_vid

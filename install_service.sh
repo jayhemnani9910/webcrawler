@@ -39,7 +39,6 @@ WPS_DB_PATH=${WPS_DB_PATH:-$DATA_DIR/watcher.db}
 WPS_LOG_DIR=${WPS_LOG_DIR:-$DATA_DIR/logs}
 WPS_KEYS_DIR=${WPS_KEYS_DIR:-$DATA_DIR/keys}
 WPS_ANCHOR_DIR=${WPS_ANCHOR_DIR:-$DATA_DIR/anchors}
-ARCHIVEBOX_INDEX_JSON=${ARCHIVEBOX_INDEX_JSON:-}
 PYTHONUNBUFFERED=1
 EOF
 # A file from an older version lacks these, and the service cannot write to the

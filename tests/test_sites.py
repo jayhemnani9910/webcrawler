@@ -776,21 +776,29 @@ def test_health_fails_when_the_database_is_gone(web, monkeypatch, tmp_path):
     assert app.test_client().get('/health').status_code == 500
 
 
-def test_a_snapshot_does_not_say_there_was_no_redirect(web, monkeypatch):
-    """/latest was read from ArchiveBox, which then breaks: the redirect seen by the
-    direct fetch is not new, so the page is not gone."""
-    root, sent = 'https://snap.example', []
+def test_with_archivebox_the_live_page_is_read(web, monkeypatch):
+    """A 404 page came back as a snapshot like any other, so the page had "changed"."""
+    root, sent, asked = 'https://snap.example', [], []
     monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append((c['event'], c['page_url'])))
-    web[root] = (200, _html('Home') + '<a href="/latest">l</a><a href="/issue/1">1</a>')
-    web[root + '/issue/1'] = (200, _html('Issue 1'))
-    web[root + '/latest'] = (200, _html('Issue 1'), root + '/issue/1')
     monkeypatch.setattr(crawler, 'archivebox_available', lambda: True)
-    monkeypatch.setattr(crawler, 'archive_url', lambda url: {'ok': 1})
-    monkeypatch.setattr(crawler, 'get_archived_html', lambda url: (web[url][1], {'url': url}))
+    monkeypatch.setattr(crawler, 'archive_url', lambda url: asked.append(url) or {'raw_output': 'ok'})
+    monkeypatch.setattr(crawler, 'get_archived_html', lambda url: (web[url][1], {'url': url}), raising=False)  # how it was
+    web[root] = (200, _html('Home') + '<a href="/offer">o</a>')
+    web[root + '/offer'] = (200, _html('Offer'))
     _sites_crawl(root)
-    monkeypatch.setattr(crawler, 'archive_url', lambda url: {})
+    web[root + '/offer'] = (404, _html('Not found'))
     crawler.SiteWatcher().run_cycle()
-    assert sent == []
+    assert sent == [('gone', root + '/offer')] and set(asked) == {root, root + '/offer'}
+
+
+def test_archivebox_is_not_given_a_password(web, monkeypatch):
+    monkeypatch.setattr(crawler, 'archivebox_available', lambda: True)
+    monkeypatch.setattr(crawler, 'archive_url', lambda url: pytest.fail('asked for ' + url))
+    web['https://u:p@snap.example/a'] = (200, _html('A'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://u:p@snap.example/a', only_page=True)
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions') == [('A',)]
 
 
 def test_a_page_inside_this_network_is_not_read(web, monkeypatch):

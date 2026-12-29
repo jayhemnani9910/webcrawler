@@ -56,7 +56,7 @@ The web UI has no login, so both publish it on 127.0.0.1 only.
 ## How it works
 
 1. `add-site` reads `robots.txt`, `/sitemap.xml` and `/sitemap_index.xml` (following a sitemap index to its child sitemaps, up to 20 sitemaps and 500 pages), and up to 30 same-site links from the homepage. Links to `/login`, `/admin`, `/signup` and `/search` are skipped.
-2. Each crawl asks ArchiveBox (`archivebox add`) to snapshot the page and reads the HTML back from its index. If ArchiveBox isn't installed or has nothing, it fetches the page directly, sending back the `ETag` and `Last-Modified` the server gave last time.
+2. Each crawl fetches the page, sending back the `ETag` and `Last-Modified` the server gave last time. If ArchiveBox is installed, it is asked first (`archivebox add`) to keep a snapshot of its own, except of addresses with a password. By default ArchiveBox hands every address on to archive.org: turn that off there (`SAVE_ARCHIVE_DOT_ORG=False`) if an address you watch is secret.
 3. `robots.txt` is fetched again on every crawl. Pages it disallows are skipped (the longest rule wins, `*` and `$` work), and page fetches wait out the `Crawl-delay` its rules give this crawler (1 second if none, at most an hour; the one retry after a 429, 502, 503, 504 or a broken connection comes after a second or the seconds in `Retry-After`, at most 60), or the delay set on the edit page if that is longer. After 30 minutes no further page of a site is started; the next cycle goes on with the pages checked longest ago. Only one crawl runs at a time.
 4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. The text of the whole page, menus aside, is hashed with SHA-256; a site can be set to the main article only (readability-lxml) on its edit page. Pages with no text in the HTML say `no text`; JavaScript usually draws those, see [Pages drawn by JavaScript](#pages-drawn-by-javascript). Same hash as last time means no new version. Text that matches the site's ignore patterns (set on the edit page, one regular expression per line) does not count as a change. Neither does the new text after you change the selector or the text mode, or switch the browser on or off. A "be right back" page sent with status 200 does: nothing tells it apart from new content.
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
@@ -74,7 +74,7 @@ python -m src.main add-site https://example.com/jobs --only-page --browser
 
 With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. Nor is what a page loads only when you scroll down. Where a page's own request for its data fails, what it shows instead ("Loading...") counts as its text. The Docker image does not include a browser.
 
-A public site cannot send the crawler into your own network. With `--browser`, a page that moves itself or a window it opens to an address there can send requests, as in any browser; the answers are not stored. ArchiveBox, if installed, follows redirects by its own rules, and its snapshot is stored. None of this holds against a hostile site that plays with what its name resolves to: do not watch sites you distrust from a network with open devices in it.
+A public site cannot send the crawler into your own network. With `--browser`, a page that moves itself or a window it opens to an address there can send requests, as in any browser; the answers are not stored. ArchiveBox, if installed, follows redirects by its own rules, and keeps what it finds in its own archive. None of this holds against a hostile site that plays with what its name resolves to: do not watch sites you distrust from a network with open devices in it.
 
 ## What it does not see
 
@@ -140,7 +140,7 @@ CI runs the same on Python 3.10 to 3.14. Tests use a temporary database, never `
 src/
   main.py                  CLI and scheduler
   crawler.py               discovery, robots.txt, crawl loop, change detection
-  archivebox_interface.py  calls the archivebox CLI and reads its index
+  archivebox_interface.py  calls the archivebox CLI
   browser.py               optional headless browser for JavaScript pages
   db.py                    SQLite schema and FTS5 search
   ui.py                    Flask web UI and API

@@ -20,7 +20,7 @@ WorkingDirectory=__BASEDIR__
 # to be granted back explicitly or the crawl cannot write the database.
 ReadWritePaths=/var/lib/website-watcher
 # install_service.sh writes this file. Without the directive systemd never read
-# it, so WPS_DB_PATH and ARCHIVEBOX_INDEX_JSON never reached the process.
+# it, so WPS_DB_PATH never reached the process.
 EnvironmentFile=-/etc/default/website-watcher
 ExecStart=__PYTHON__ -m src.main run --once
 StandardOutput=journal
