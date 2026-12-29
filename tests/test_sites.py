@@ -258,3 +258,73 @@ def test_only_the_selected_part_is_watched(web, monkeypatch):
     with pytest.raises(SystemExit):
         _cli(monkeypatch, 'add-site', 'https://box.example/x', '--selector', 'div[')
     assert len(_all('SELECT id FROM Sites')) == 1
+
+
+def test_adding_the_www_name_later_does_not_store_pages_twice(web):
+    for root in ('https://twice.example', 'https://www.twice.example'):
+        web[root] = web[root + '/'] = (200, _html('Home') + '<a href="/a">a</a>')
+        web[root + '/a'] = (200, _html('Page a'))
+        crawler.SiteWatcher().add_site(root)
+    crawler.SiteWatcher().run_cycle()
+    assert len(_all('SELECT * FROM Sites')) == 1
+    assert len(_all('SELECT * FROM Pages')) == 2
+
+
+def test_a_homepage_listed_with_a_slash_is_fetched_once(web, monkeypatch):
+    root = 'https://slash.example'
+    web[root] = web[root + '/'] = (200, _html('Home'))
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda r: [r + '/'])
+    site_id = db.add_site(root, root)
+    db.upsert_page(site_id, root + '/', root + '/')
+    seen = []
+    real = crawler.http_get
+    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: seen.append(url) or real(url, **k))
+    crawler.SiteWatcher().run_cycle()
+    assert len(seen) == 1 and len(_all('SELECT * FROM PageVersions')) == 1
+
+
+def test_a_webhook_that_was_down_gets_every_event_later(web, monkeypatch):
+    up, posts = [False], []
+
+    class Answer:
+        status_code = 200
+
+    def post(url, json, timeout):
+        if not up[0]:
+            raise OSError('connection refused')
+        posts.append((json['event'], json['page_url']))
+        return Answer()
+
+    monkeypatch.setattr(crawler.requests, 'post', post)
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hooks.test/x')
+    root = 'https://hook.example'
+    web[root] = (200, _html('Home') + '<a href="/a">a</a>')
+    web[root + '/a'] = (200, _html('One'))
+    crawler.SiteWatcher().add_site(root)
+    crawler.SiteWatcher().run_cycle()
+    web[root + '/a'] = (200, _html('Two'))
+    crawler.SiteWatcher().run_cycle()
+    del web[root + '/a']
+    crawler.SiteWatcher().run_cycle()
+    assert posts == [] and len(db.queued_webhooks()) == 2
+    up[0] = True
+    crawler.SiteWatcher().run_cycle()
+    assert posts == [('changed', root + '/a'), ('gone', root + '/a')] and db.queued_webhooks() == []
+
+
+def test_changes_are_shown_after_a_run_and_by_command(web, monkeypatch, capsys):
+    root = 'https://seen.example'
+    web[root] = (200, _html('Bread $4'))
+    crawler.SiteWatcher().add_site(root)
+    _cli(monkeypatch, 'changes')
+    assert 'no changes yet' in capsys.readouterr().out
+    _cli(monkeypatch, 'run', '--once')
+    assert 'change' not in capsys.readouterr().out
+    web[root] = (200, _html('Bread $6'))
+    _cli(monkeypatch, 'run', '--once')
+    assert '1 change, `changes` shows them:\n  ' + root in capsys.readouterr().out
+    _cli(monkeypatch, 'changes', '--site', '1')
+    out = capsys.readouterr().out
+    assert root in out and '  - Bread $4\n  + Bread $6' in out
+    _cli(monkeypatch, 'changes', '--site', '2')
+    assert 'no changes yet' in capsys.readouterr().out

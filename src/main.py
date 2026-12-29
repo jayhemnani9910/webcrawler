@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 import os
 import sys
@@ -29,6 +30,15 @@ def format_search_hit(row):
     return f"{row['page_version_id']}  {row['archived_at']}  {row['url'] or '?'}  {snippet}"
 
 
+def format_change(row):
+    """A change as a header line and its removed (-) and added (+) lines."""
+    lines = [f"{(row['detected_at'] or '')[:16].replace('T', ' ')} UTC  {row['url'] or '?'}"]
+    lines += ['  - ' + line for line in (row['removed_text'] or '').splitlines()]
+    lines += ['  + ' + line for line in (row['added_text'] or '').splitlines()]
+    lines += ['  + image ' + url for url in json.loads(row['new_image_urls'] or '[]')]
+    return '\n'.join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='cmd')
@@ -48,6 +58,9 @@ def main():
     runp.add_argument('--once', action='store_true', help='crawl once and exit, for cron or a systemd timer')
     sub.add_parser('proof-worker')
     sub.add_parser('status')
+    changesp = sub.add_parser('changes', help='show what changed, newest first')
+    changesp.add_argument('--site', type=int, help='only this site id')
+    changesp.add_argument('--limit', type=int, default=20, help='how many to show (default 20)')
     webp = sub.add_parser('web')
     webp.add_argument('--host', default='127.0.0.1')
     webp.add_argument('--port', type=int, default=1212)
@@ -108,6 +121,10 @@ def main():
             print('no sites yet; add one with: python -m src.main add-site https://example.com')
         conn.close()
         return
+    if args.cmd == 'changes':
+        rows = db.recent_changes(args.site, max(args.limit, 1))
+        print('\n\n'.join(format_change(r) for r in rows) or 'no changes yet')
+        return
     if args.cmd == 'proof-worker':
         from .workers.proof_upgrader import run_loop
         # run_loop runs a pass right away, then hourly
@@ -151,10 +168,16 @@ def main():
     if args.cmd == 'run':
         def job():
             print('Starting crawl cycle')
+            before = db.last_change_id()
             if sw.run_cycle() is False:
                 print('Another crawl is still running, nothing done')
             else:
                 print('Crawl cycle completed')
+                rows = [r for r in db.recent_changes(limit=1000) if r['id'] > before]
+                if rows:
+                    print(f"{len(rows)} change{'' if len(rows) == 1 else 's'}, `changes` shows them:")
+                    for url in dict.fromkeys(r['url'] for r in rows):
+                        print('  ' + str(url))
         if args.once:
             job()
             return

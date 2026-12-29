@@ -17,6 +17,9 @@ There are no tagged releases yet.
 - `WPS_WEBHOOK_URL`: each detected change is POSTed there as JSON.
 - Each site shows how its last crawl went: ok, partial or error.
 - `run --once` crawls one time and exits. The systemd unit and the cron line use it.
+- `changes` shows what changed, and `run` lists the changed pages after each cycle.
+- Webhook calls that failed are sent again at the next cycle.
+- `/api/search` takes `site`, `date`, `limit` and `offset`, and returns the `total`.
 - `verify` checks the hash, signature and chain of every stored version.
 - The webhook body has an `event`: `changed`, or `gone` when a stored page answers 404 or 410.
 - `docker-compose.yml` has a `crawler` service next to the web UI; before, nothing crawled in Docker.

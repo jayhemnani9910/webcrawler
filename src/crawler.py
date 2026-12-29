@@ -133,20 +133,46 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
 logger = logging.getLogger(__name__)
 
 
-def notify_change(change):
-    """POST a detected change as JSON to WPS_WEBHOOK_URL, if set. A webhook that
-    is down or slow is logged and never fails the crawl."""
-    url = os.environ.get('WPS_WEBHOOK_URL')
-    if not url:
-        return
+# Set while a crawl cycle knows the webhook does not answer, so that it costs the
+# cycle one timeout and not one per change.
+_webhook_down = False
+
+
+def _post_webhook(change):
+    """POST change as JSON to WPS_WEBHOOK_URL. True when it was accepted."""
+    url = os.environ['WPS_WEBHOOK_URL']
     # Only the host goes in the log: webhook URLs often carry a secret token.
     host = urlparse(url).hostname
     try:
         r = requests.post(url, json=change, timeout=10)
-        if r.status_code >= 400:
-            logger.warning('Webhook %s answered %s for %s', host, r.status_code, change['page_url'])
+        if r.status_code < 400:
+            return True
+        logger.warning('Webhook %s answered %s for %s', host, r.status_code, change['page_url'])
     except Exception as e:
         logger.warning('Webhook %s failed for %s: %s', host, change['page_url'], type(e).__name__)
+    return False
+
+
+def notify_change(change):
+    """Send a detected change to WPS_WEBHOOK_URL, if set. One that is down or slow
+    never fails the crawl; what it missed waits in a queue for the next cycle."""
+    if not os.environ.get('WPS_WEBHOOK_URL'):
+        return
+    if _webhook_down or not _post_webhook(change):
+        db.queue_webhook(change)
+
+
+def send_queued_webhooks():
+    """Deliver what the webhook missed, oldest first, until it fails again."""
+    global _webhook_down
+    _webhook_down = False
+    if not os.environ.get('WPS_WEBHOOK_URL'):
+        return
+    for row in db.queued_webhooks():
+        if not _post_webhook(json.loads(row['body'])):
+            _webhook_down = True
+            break
+        db.drop_queued_webhook(row['id'])
 
 
 def is_text_page(content_type):
@@ -207,6 +233,11 @@ class SiteWatcher:
         if only_page:
             db.upsert_page(site_id, url, utils.normalize_url(url, urlparse(root).netloc))
             return site_id
+        # Already watched under its other name (with or without www.)? Keep to that
+        # one: pages are stored under it, and a second name stored them all twice.
+        conn = db.get_conn()
+        root = conn.execute('SELECT normalized_root FROM Sites WHERE id=?', (site_id,)).fetchone()['normalized_root']
+        conn.close()
         # initial discovery
         sitemap_urls = parse_sitemap_urls(root)
         candidates = {root, *sitemap_urls}
@@ -391,7 +422,7 @@ class SiteWatcher:
                 # Only once a version exists: without one there is nothing to compare.
                 etag = row['etag'] if last_ver else None
                 lm = row['last_modified'] if last_ver else None
-                if home and url == root:
+                if home and row['normalized_url'] == utils.normalize_url(root, urlparse(root).netloc):
                     # Already read above, for its links.
                     status, resp_headers, body = home
                 else:
@@ -526,7 +557,9 @@ class SiteWatcher:
             if not mine:
                 logger.warning('Another crawl is still running, skipping this one')
                 return False
+            send_queued_webhooks()
             self._crawl_active_sites()
+            send_queued_webhooks()
 
     def _crawl_active_sites(self):
         conn = db.get_conn()

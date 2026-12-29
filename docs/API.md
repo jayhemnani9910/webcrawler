@@ -71,8 +71,9 @@ refuse every request with HTTP 503 (they do not default open). A header that doe
 not match the expected token gets HTTP 401.
 
 /api/search (GET)
-- Query params: `q` (required; missing or empty returns {"results": []}).
-- Returns {"results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet", "page_id", "url"}, ...]}.
+- Query params: `q` (required; missing or empty returns {"results": []}), and
+  optionally `site`, `date` (yyyy-mm), `limit` (1 to 100, default 100), `offset`.
+- Returns {"total": <all matches>, "results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet", "page_id", "url"}, ...]}.
 - No authentication.
 
 /api/merkle/push (POST)

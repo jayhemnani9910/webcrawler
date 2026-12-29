@@ -203,6 +203,8 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page ON PageVersions(page_id, archived_at)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page_id ON PageVersions(page_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pages_site ON Pages(site_id)")
+    # Webhook calls that failed, waiting for the next crawl.
+    cur.execute("CREATE TABLE IF NOT EXISTS WebhookQueue (id INTEGER PRIMARY KEY, body TEXT, queued_at TEXT)")
     # crisis status table for emergency mode
     try:
         cur.executescript('''
@@ -517,5 +519,50 @@ def latest_page_version(page_id):
 def insert_change(old_vid, new_vid, added_text, removed_text, new_image_urls):
     conn = get_conn()
     _insert_change(conn.cursor(), old_vid, new_vid, added_text, removed_text, new_image_urls)
+    conn.commit()
+    conn.close()
+
+
+def recent_changes(site_id=None, limit=20, offset=0):
+    """Detected changes, newest first, each with its page's url and site_id."""
+    where, params = (' WHERE pv.site_id=?', (site_id,)) if site_id is not None else ('', ())
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT c.*, pv.site_id, pv.page_id, p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
+        " LEFT JOIN Pages p ON p.id=pv.page_id" + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
+    conn.close()
+    return rows
+
+
+def last_change_id():
+    conn = get_conn()
+    n = conn.execute('SELECT MAX(id) FROM Changes').fetchone()[0] or 0
+    conn.close()
+    return n
+
+
+# A webhook that stays down must not grow the database for ever.
+MAX_QUEUED_WEBHOOKS = 1000
+
+
+def queue_webhook(change):
+    conn = get_conn()
+    conn.execute('INSERT INTO WebhookQueue (body, queued_at) VALUES (?, ?)',
+                 (json.dumps(change), datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
+    conn.execute('DELETE FROM WebhookQueue WHERE id NOT IN (SELECT id FROM WebhookQueue ORDER BY id DESC LIMIT ?)', (MAX_QUEUED_WEBHOOKS,))
+    conn.commit()
+    conn.close()
+
+
+def queued_webhooks(limit=MAX_QUEUED_WEBHOOKS):
+    conn = get_conn()
+    rows = conn.execute('SELECT * FROM WebhookQueue ORDER BY id LIMIT ?', (limit,)).fetchall()
+    conn.close()
+    return rows
+
+
+def drop_queued_webhook(queue_id):
+    conn = get_conn()
+    conn.execute('DELETE FROM WebhookQueue WHERE id=?', (queue_id,))
     conn.commit()
     conn.close()

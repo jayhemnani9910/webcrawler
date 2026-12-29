@@ -18,6 +18,11 @@ def js_site(tmp_path, monkeypatch):
         data = 'Bread costs $4'
 
         def do_GET(self):
+            if self.path == '/moved':
+                self.send_response(302)
+                self.send_header('Location', '/two')
+                self.end_headers()
+                return
             body, kind = {'/': (JS_PAGE, 'text/html'), '/data': (self.data.encode(), 'text/plain'),
                           '/two': (b'<p>Second page</p>', 'text/html'),
                           '/file.zip': (b'PK', 'application/zip')}.get(self.path, (b'', None))
@@ -77,6 +82,9 @@ def test_browser_answers_like_the_plain_client(js_site, monkeypatch):
         # A public site: requests into the private network are cut off.
         monkeypatch.setattr(b, '_is_private', lambda url: '/data' in url)
         assert 'Bread' not in b.get(js_site.root)[2]
+        # So is a redirect into it.
+        monkeypatch.setattr(b, '_is_private', lambda url: '/two' in url)
+        assert b.get(js_site.root + '/moved') == (0, {}, '')
 
 
 def test_a_missing_browser_is_said_on_the_page(js_site, monkeypatch):

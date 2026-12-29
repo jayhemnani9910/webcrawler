@@ -21,6 +21,7 @@ python -m src.main add-site https://example.com/lamp --only-page --selector '#pr
 python -m src.main run                            # crawl now, then every 2 hours (Ctrl-C to stop)
 python -m src.main run --once                     # crawl one time and exit, for cron or a timer
 python -m src.main status                         # sites, page counts, last crawl, and pages that could not be read
+python -m src.main changes                        # what changed, newest first, with the added and removed lines
 python -m src.main search "query"                 # full-text search over every stored version, one line per hit
 python -m src.main verify                         # check the hash, signature and chain of every stored version
 python -m src.main remove-site 1                  # delete site 1 and everything stored for it (asks first)
@@ -54,7 +55,7 @@ The web UI has no login, so compose publishes it on 127.0.0.1 only.
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
 6. Each version gets a signed record: the page URL, the time, the text's hash, and the hash of the previous version's record. It is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured. `verify` recomputes all of it and names every version that was edited, is not signed, or follows a removed one (`--allow-unsigned` accepts versions stored without a signature). It cannot tell when the newest versions of a page were deleted, and someone holding your key can re-sign anything.
 7. The record's hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file, which proves nothing to others, is written to `anchors/`.
-8. If `WPS_WEBHOOK_URL` is set, each change is POSTed there as JSON: `event` (`changed`, or `gone` once when a stored page answers 404 or 410), `site_id`, `page_url`, `old_version_id`, `new_version_id`, `archived_at`, `added`, `removed`, `new_image_urls`. A failing webhook is logged and never stops the crawl.
+8. If `WPS_WEBHOOK_URL` is set, each change is POSTed there as JSON: `event` (`changed`, or `gone` once when a stored page answers 404 or 410), `site_id`, `page_url`, `old_version_id`, `new_version_id`, `archived_at`, `added`, `removed`, `new_image_urls`. A failing webhook is logged and never stops the crawl; what it missed (up to 1000 events) is sent again at the next cycle.
 9. Text goes into a SQLite FTS5 index. Search ranks with bm25 and returns highlighted snippets.
 
 ## Pages drawn by JavaScript

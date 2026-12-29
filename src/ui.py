@@ -454,7 +454,18 @@ def api_search():
   q = (request.args.get('q') or '').strip()
   if not q:
     return {'results': []}
-  rows = db.search_page_versions(q, limit=100)
+  if len(q) > 200:
+    return {'error': 'query too long'}, 400
+  # A filter that is not a number must not quietly search everything instead.
+  try:
+    site_id = int(request.args['site']) if request.args.get('site') else None
+    limit = min(max(int(request.args.get('limit') or 100), 1), 100)
+    offset = min(max(int(request.args.get('offset') or 0), 0), 10**6)
+  except ValueError:
+    return {'error': 'site, limit and offset must be numbers'}, 400
+  date = request.args.get('date') or None
+  total = db.search_counts(q, site_id=site_id, date_prefix=date)[0]
+  rows = db.search_page_versions(q, limit=limit, offset=offset, site_id=site_id, date_prefix=date)
   out = []
   for r in rows:
     out.append({
@@ -466,7 +477,7 @@ def api_search():
       'page_id': r['page_id'],
       'url': r['url'],
     })
-  return {'results': out}
+  return {'results': out, 'total': total}
 
 
 @app.route('/api/merkle/push', methods=['POST'])

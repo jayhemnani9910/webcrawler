@@ -82,6 +82,10 @@ class Browser:
             r = page.goto(url, wait_until='load', timeout=PAGE_TIMEOUT_MS)
             if r is None:
                 return 0, {}, ''
+            # The route above does not see the later hops of a redirect.
+            if not self._is_private(url) and self._is_private(page.url):
+                logger.warning('%s redirected to the private address %s, not read', url, page.url)
+                return 0, {}, ''
             try:
                 page.wait_for_load_state('networkidle', timeout=SETTLE_TIMEOUT_MS)
             except TimeoutError:

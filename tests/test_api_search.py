@@ -89,3 +89,20 @@ def test_search_survives_huge_page_and_blank_query():
     body = client.get('/search?q=%20%20').get_data(as_text=True)
     assert 'Results (' not in body and 'No results' not in body
     assert client.get('/api/search?q=%20').get_json() == {'results': []}
+
+
+def test_api_search_filters_pages_and_counts():
+    ids = []
+    for name in ('api-one', 'api-two'):
+        root = 'https://%s.example' % name
+        ids.append(db.add_site(root, root))
+        for i in range(3):
+            page_id = db.upsert_page(ids[-1], '%s/%d' % (root, i), '%s/%d' % (root, i))
+            db.insert_page_version(ids[-1], page_id, '2026-0%d-01T00:00:00' % (i + 1), 'ApiPagingMarker', 'h', [])
+    client = app.test_client()
+    everything = client.get('/api/search?q=ApiPagingMarker').get_json()
+    assert everything['total'] == 6 and len(everything['results']) == 6
+    part = client.get('/api/search?q=ApiPagingMarker&site=%d&limit=2&offset=2' % ids[1]).get_json()
+    assert part['total'] == 3 and [r['site_id'] for r in part['results']] == [ids[1]]
+    assert client.get('/api/search?q=ApiPagingMarker&date=2026-02').get_json()['total'] == 2
+    assert client.get('/api/search?q=ApiPagingMarker&site=x').status_code == 400
