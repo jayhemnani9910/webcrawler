@@ -171,7 +171,10 @@ def main():
     if args.cmd == 'changes':
         if args.site and not db.is_site(args.site):
             sys.exit(f'changes: no site with id {args.site}')
-        rows = db.recent_changes(args.site, args.limit)
+        rows = db.recent_changes(args.site, args.limit + 1)
+        if len(rows) > args.limit:
+            rows = rows[:args.limit]
+            print(f'the newest {len(rows)}; --limit shows more', file=sys.stderr)
         print('\n\n'.join(format_change(r) for r in rows) or 'no changes yet')
         return
     if args.cmd == 'proof-worker':

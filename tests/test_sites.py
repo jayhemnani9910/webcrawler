@@ -1885,3 +1885,21 @@ def test_of_two_addresses_the_one_without_a_session_id_is_read(web):
             db._insert_version(conn.cursor(), site_id, page_id, '2026-12-01T00:00:00', 'Old', utils.hash_text('Old'), [])
     sw.run_cycle()
     assert _all('SELECT added_text FROM Changes') == [('New',)]
+
+
+def test_changes_says_when_there_are_more(web, monkeypatch, capsys):
+    root = 'https://many.example'
+    sw = crawler.SiteWatcher()
+    for text in ('Old', 'New'):
+        web[root] = (200, _html(text + ''.join('<a href="/%d">x</a>' % n for n in range(4))))
+        web.update({'%s/%d' % (root, n): (200, _html(text)) for n in range(4)})
+        if text == 'Old':
+            sw.add_site(root)
+        sw.run_cycle()
+    capsys.readouterr()
+    _cli(monkeypatch, 'changes', '--limit', '4')
+    out, err = capsys.readouterr()
+    assert out.count('UTC  ') == 4 and 'the newest 4; --limit shows more' in err
+    _cli(monkeypatch, 'changes', '--limit', '5')
+    out, err = capsys.readouterr()
+    assert out.count('UTC  ') == 5 and 'more' not in err
