@@ -67,16 +67,16 @@ def verify_all(site_id=None, allow_unsigned=False):
     failures = []
     where, params = (' AND pv.site_id=?', (site_id,)) if site_id is not None else ('', ())
     prev = {}  # page_id -> what the page's next version is checked against
-    last_id = -2**63  # the lowest there is: rows given an id below 1 went unchecked
+    last_id = None  # not 0: rows given an id below 1 went unchecked
     while True:
         # In batches: one long read locked out a crawl that wanted to store something.
         conn = db.get_conn()
         rows = conn.execute('SELECT pv.*, p.url FROM PageVersions pv LEFT JOIN Pages p ON p.id=pv.page_id'
-                            ' WHERE pv.id>=?' + where + ' ORDER BY pv.id LIMIT ?', (last_id, *params, BATCH)).fetchall()
+                            ' WHERE ' + ('1' if last_id is None else 'pv.id>%d' % last_id) + where + ' ORDER BY pv.id LIMIT ?', (*params, BATCH)).fetchall()
         conn.close()
         if not rows:
             return counts, failures
-        last_id = rows[-1]['id'] + 1
+        last_id = rows[-1]['id']
         for row in rows:
             problems, signed = check_version(row, row['url'], prev.get(row['page_id']), allow_unsigned)
             counts['checked'] += 1

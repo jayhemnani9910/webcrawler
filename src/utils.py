@@ -177,7 +177,7 @@ def link_base(soup, url: str) -> str:
     tag = soup.find('base', href=True)
     try:
         # A very long one, repeated in front of every image, filled the memory.
-        return urljoin(url, tag['href']) if tag and len(tag['href']) <= 2000 else url
+        return urljoin(url, tag['href']) if tag and len(tag['href']) <= MAX_URL else url
     except ValueError:
         return url
 
@@ -188,6 +188,8 @@ def image_name(url: str) -> str:
     return path if re.search(r'\.(jpe?g|png|gif|webp|avif|svg|ico)$', path, re.I) else url
 
 
+# The longest address worth keeping; servers refuse longer ones.
+MAX_URL = 4000
 # Images kept per page.
 MAX_IMAGES = 2000
 
@@ -203,9 +205,11 @@ def extract_image_urls(html: str, base_url: str) -> list:
         if not src:
             continue
         try:
-            imgs[urljoin(base_url, src)] = True
+            full = urljoin(base_url, src)
         except ValueError:
             continue  # "http://[x": it used to end the crawl of the whole site
+        if len(full) <= MAX_URL:  # a data: picture of any size is not an address
+            imgs[full] = True
     return list(imgs)
 
 # Above this many lines, old and new together, compute_diff takes the quick way.
@@ -308,5 +312,7 @@ def is_site_url(url: str, root_netloc: str) -> bool:
     """True for an http(s) address on the site. A browser reads "\\" as "/", so
     "http://127.0.0.1\\.example.com" is 127.0.0.1 and not a part of example.com;
     a file:// link had this machine's own files stored as pages."""
+    if len(url) > MAX_URL:
+        return False
     p = urlparse(url)
     return p.scheme in ('http', 'https') and '\\' not in p.netloc and is_same_site(p.netloc, root_netloc)

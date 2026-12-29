@@ -111,7 +111,11 @@ class Browser:
                     return r.status, headers, ''
                 html = r.text()
             else:
-                html = page.wait_for_function('() => document.documentElement.outerHTML', timeout=READ_TIMEOUT_MS).json_value()
+                # The size is checked in the page: 240 MB handed over took over 1 GB here.
+                html = page.wait_for_function('max => { const h = document.documentElement.outerHTML; return h.length > max ? "x".repeat(max + 1) : h }',
+                                              arg=MAX_BODY_BYTES, timeout=READ_TIMEOUT_MS).json_value()
+                # Half an emoji, cut by a script, cannot be stored as UTF-8.
+                html = html.encode('utf-8', 'replace').decode('utf-8')
             if self._strayed(url, page):  # again: a script can move a page once it has loaded
                 return 0, {}, ''
             if len(html) > MAX_BODY_BYTES:

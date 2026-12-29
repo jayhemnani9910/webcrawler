@@ -149,3 +149,13 @@ def test_scripts_of_a_public_page_cannot_reach_this_network(js_site):
         b.get('http://localhost:%s/bad' % port)
         assert {'127.0.0.1/ws', '127.0.0.1/data'} <= set(js_site.asked)
         assert b._context.pages == []
+
+
+def test_odd_pages_in_the_browser(js_site, monkeypatch):
+    _needs_browser()
+    js_site.pages = {'/half': (b'<p id="p"></p><script>p.textContent = "Hi " + "\\ud83d"</script>', 'text/html'),
+                     '/big': (b'<p id="p"></p><script>p.textContent = "x".repeat(3000)</script>', 'text/html')}
+    monkeypatch.setattr(browser, 'MAX_BODY_BYTES', 2000)
+    with browser.Browser('test') as b:
+        assert 'Hi ?' in b.get(js_site.root + '/half')[2]
+        assert b.get(js_site.root + '/big')[::2] == (200, '')

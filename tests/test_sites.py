@@ -796,11 +796,12 @@ def test_verify_sees_rows_with_an_id_below_one(web):
     sw.add_site('https://low.example/a', only_page=True)
     sw.run_cycle()
     conn = db.get_conn()
-    conn.execute("UPDATE PageVersions SET id=-5, content_text='forged'")
-    conn.commit()
+    for forged in (-5, 2**63 - 1, -2**63):
+        conn.execute("UPDATE PageVersions SET id=?, content_text='forged'", (forged,))
+        conn.commit()
+        counts, failures = envelope.verify_all()
+        assert counts['checked'] == 1 and [f[0] for f in failures] == [forged]
     conn.close()
-    counts, failures = envelope.verify_all()
-    assert counts['checked'] == 1 and [f[0] for f in failures] == [-5]
 
 
 def test_no_terminal_commands_from_a_page():
@@ -887,3 +888,10 @@ def test_search_inside_a_sentence_without_spaces(web, monkeypatch, capsys):
     main_module.main()
     assert '価格は安い' in capsys.readouterr().out
     assert '<b>価格</b>' in app.test_client().get('/search?q=価格').get_data(as_text=True)
+
+
+def test_a_giant_address_is_no_address():
+    link = 'http://t.example/' + 'a' * 600_000
+    assert crawler.extract_internal_links('<a href="%s">x</a><a href="/b">b</a>' % link, 'http://t.example', 't.example') == ['http://t.example/b']
+    images = ''.join('<img src="?%d">' % i for i in range(2000)) + '<img src="http://t.example/b.png">'
+    assert utils.extract_image_urls(images, link) == ['http://t.example/b.png']
