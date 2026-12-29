@@ -227,9 +227,14 @@ def notify_change(change):
     global _webhook_down
     if not os.environ.get('WPS_WEBHOOK_URL'):
         return
+    # Queued already, together with the change itself: a crash or a locked database
+    # between the two lost the event for good.
+    queued = db.queued_webhook_id(change)
     done = None if _webhook_down else _post_webhook(change)
     _webhook_down = done is None
-    if not done:
+    if done and queued:
+        db.drop_queued_webhook(queued)
+    elif not done and not queued:
         db.queue_webhook(change)
 
 
@@ -244,6 +249,9 @@ def send_queued_webhooks():
     for row in db.queued_webhooks():
         done = _post_webhook(json.loads(row['body']))
         failures = 0 if done else failures + 1
+        if done is False:
+            # Behind the others, or a few that are always refused would hold up the rest.
+            db.move_queued_webhook_last(row['id'])
         if done is None or failures >= MAX_WEBHOOK_FAILURES:
             _webhook_down = True
             break
@@ -352,12 +360,10 @@ class SiteWatcher:
             parser = None
         candidates = {root, *parse_sitemap_urls(root, robots_txt)}
         # update DB with robots
-        conn = db.get_conn()
-        # Not the delay: every crawl reads it from robots.txt, and Sites.crawl_delay
-        # is the owner's own setting, which adding the site again used to reset.
-        conn.execute("UPDATE Sites SET robots_txt=? WHERE id=?", (robots_txt, site_id))
-        conn.commit()
-        conn.close()
+        with db.writing() as conn:
+            # Not the delay: every crawl reads it from robots.txt, and Sites.crawl_delay
+            # is the owner's own setting, which adding the site again used to reset.
+            conn.execute("UPDATE Sites SET robots_txt=? WHERE id=?", (robots_txt, site_id))
         try:
             self._maybe_sleep(site_id, crawl_delay)
             # choose user agent: site-specific override or default
@@ -422,10 +428,8 @@ class SiteWatcher:
                 fresh = fetch_robots(root, ua)
                 if fresh is not None and fresh != robots_txt:
                     robots_txt = fresh
-                    conn = db.get_conn()
-                    conn.execute('UPDATE Sites SET robots_txt=? WHERE id=?', (robots_txt, site_id))
-                    conn.commit()
-                    conn.close()
+                    with db.writing() as conn:
+                        conn.execute('UPDATE Sites SET robots_txt=? WHERE id=?', (robots_txt, site_id))
                 parser = robots.Rules(robots_txt)
                 # The site's own delay (edit form) stays the floor.
                 crawl_delay = max(crawl_delay, robots_crawl_delay(parser, ua) or 0)
@@ -474,7 +478,7 @@ class SiteWatcher:
                 break
             page_id = row['id']
             url = row['url']
-            if not self._settings_now(site_row):
+            if not self._settings_now(site_row, row):
                 logger.info('Site id=%s was removed during its crawl', site_id)
                 break
             self._current_page = page_id
@@ -485,8 +489,7 @@ class SiteWatcher:
             ua = site_row['user_agent'] or USER_AGENT
             if not self._allowed(parser, ua, url):
                 counts['blocked'] += 1
-                if not self._is_gone(row):  # or it is reported gone again after this
-                    db.set_page_status(page_id, 'blocked by robots.txt')
+                db.set_page_status(page_id, 'blocked by robots.txt')
                 continue
             if not utils.is_site_url(url, urlparse(root).netloc) or leads_inside(root, url):
                 counts['unreadable'] += 1
@@ -542,7 +545,7 @@ class SiteWatcher:
                     self._maybe_sleep(site_id, crawl_delay)
                     status, resp_headers, body = fetch(url, etag=etag, last_modified=lm)
                     self._last_request_time[site_id] = time.time()
-                    if not self._settings_now(site_row):
+                    if not self._settings_now(site_row, row):
                         break  # removed meanwhile; its ids may be another site's by now
                 if status == 200:
                     validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
@@ -581,8 +584,7 @@ class SiteWatcher:
                             db.forget_page(page_id)
                     else:
                         counts['failed'] += 1
-                        # A gone page stays gone through an outage, or it is reported gone again after it.
-                        db.set_page_status(page_id, row['status'] if self._is_gone(row) else 'failed (%s)' % (
+                        db.set_page_status(page_id, 'failed (%s)' % (
                             'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
@@ -606,7 +608,7 @@ class SiteWatcher:
                 counts['unreadable'] += 1
                 db.set_page_status(page_id, 'no text in the watched part' if site_row['css_selector'] else 'no text')
                 continue
-            now = self._settings_now(site_row)
+            now = self._settings_now(site_row, row)
             if not now:
                 break
             if now != self._settings(site_row):
@@ -638,9 +640,14 @@ class SiteWatcher:
             try:
                 signature = crypto_asym.sign_bytes(record.encode('utf-8'))
             except Exception:
-                logger.exception('Could not sign the new version of %s', url)
-                signature = None
-            change = None
+                # Stored unsigned it would fail verify for good. The text is still there,
+                # or has changed again, once the key can be read.
+                logger.exception('Could not sign the new version of %s, not stored', url)
+                counts['fetched'] -= 1
+                counts['failed'] += 1
+                db.set_page_status(page_id, 'failed (the signing key could not be used, see the log)')
+                continue
+            change = event = None
             if last_ver and not reread:
                 added, removed = utils.compute_diff(old_seen, new_seen)
                 old_images = []
@@ -651,9 +658,13 @@ class SiteWatcher:
                 known = {utils.image_name(i) for i in old_images}
                 new_images = [i for i in images if utils.image_name(i) not in known]
                 change = (last_ver['id'], added, removed, new_images)
+                event = {'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
+                         'new_version_id': None, 'archived_at': archived_at,
+                         'added': added, 'removed': removed, 'new_image_urls': new_images}
             new_vid = db.insert_version_with_change(site_id, page_id, archived_at, text, h, images,
                                                     signature=signature, content_hash_chain=chain, change=change,
-                                                    envelope=record, prev_vid=last_ver['id'] if last_ver else None, read_as=read_as, read_from=read_from)
+                                                    envelope=record, prev_vid=last_ver['id'] if last_ver else None, read_as=read_as, read_from=read_from,
+                                                    event=event if os.environ.get('WPS_WEBHOOK_URL') else None)
             if new_vid is None:
                 logger.info('Another crawl stored a version of %s first, skipping', url)
                 continue
@@ -661,29 +672,22 @@ class SiteWatcher:
             try:
                 from .anchor import anchor_hash
                 witness, proof_path = anchor_hash(chain)
-                conn2 = db.get_conn()
-                cur2 = conn2.cursor()
-                cur2.execute('UPDATE PageVersions SET witness_tx_id=?, proof_path=?, proof_verified=? WHERE id=?', (witness, proof_path, 0, new_vid))
-                conn2.commit()
-                conn2.close()
+                with db.writing() as conn:
+                    conn.execute('UPDATE PageVersions SET witness_tx_id=?, proof_path=?, proof_verified=? WHERE id=?', (witness, proof_path, 0, new_vid))
             except Exception:
                 pass
             # try to store archive provenance (best-effort)
             try:
                 if archive_entry:
-                    conn = db.get_conn()
-                    cur = conn.cursor()
-                    cur.execute('UPDATE PageVersions SET archive_source=? WHERE id=?', (json.dumps(archive_entry), new_vid))
-                    conn.commit()
-                    conn.close()
+                    with db.writing() as conn:
+                        conn.execute('UPDATE PageVersions SET archive_source=? WHERE id=?', (json.dumps(archive_entry), new_vid))
             except Exception:
                 pass
             logger.info('Stored new PageVersion id=%s for page=%s', new_vid, page_id)
-            if change:
-                notify_change({'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
-                               'new_version_id': new_vid, 'archived_at': archived_at,
-                               'added': added, 'removed': removed, 'new_image_urls': new_images})
-            if self._settings_now(site_row) != self._settings(site_row):
+            if event:
+                event['new_version_id'] = new_vid
+                notify_change(event)
+            if self._settings_now(site_row, row) != self._settings(site_row):
                 validators = (None, None)  # edited while the webhook was slow
             db.mark_page_archived(page_id, archived_at, validators)
         return counts
@@ -736,10 +740,8 @@ class SiteWatcher:
 
     def _note_failed_crawl(self, site_row):
         try:
-            conn = db.get_conn()
-            conn.execute("UPDATE Sites SET status='error' WHERE id=? AND root_url=?", (site_row['id'], site_row['root_url']))
-            conn.commit()
-            conn.close()
+            with db.writing() as conn:
+                conn.execute("UPDATE Sites SET status='error' WHERE id=? AND root_url=?", (site_row['id'], site_row['root_url']))
             if self._current_page:
                 # Counts as checked, or the page that broke the crawl comes first next time too.
                 db.set_page_status(self._current_page, 'failed (error, see the log)')
@@ -753,11 +755,14 @@ class SiteWatcher:
 
     def _page_gone(self, page_row, last_ver, status, when):
         """Record that a page is no longer at its address; the webhook hears it once."""
-        db.set_page_status(page_row['id'], status)
+        event = None
         if last_ver and not self._is_gone(page_row):
-            notify_change({'event': 'gone', 'site_id': page_row['site_id'], 'page_url': page_row['url'],
-                           'old_version_id': last_ver['id'], 'new_version_id': None, 'archived_at': when,
-                           'added': '', 'removed': '', 'new_image_urls': []})
+            event = {'event': 'gone', 'site_id': page_row['site_id'], 'page_url': page_row['url'],
+                     'old_version_id': last_ver['id'], 'new_version_id': None, 'archived_at': when,
+                     'added': '', 'removed': '', 'new_image_urls': []}
+        db.set_page_status(page_row['id'], status, event if os.environ.get('WPS_WEBHOOK_URL') else None)
+        if event:
+            notify_change(event)
 
     @staticmethod
     def _is_elsewhere(site_row, page_row, last_ver, final_url):
@@ -786,11 +791,14 @@ class SiteWatcher:
         """What decides how a site's pages are read and compared."""
         return tuple(row[k] for k in ('css_selector', 'whole_page', 'use_browser', 'ignore_patterns'))
 
-    def _settings_now(self, site_row):
-        """The settings as saved now, or None when the site is no longer there. Ids
-        are used again, so another site can have this one's."""
+    def _settings_now(self, site_row, page_row=None):
+        """The settings as saved now, or None when the site, or page_row, is no longer
+        there. Ids are used again, so others can have theirs."""
         conn = db.get_conn()
         row = conn.execute('SELECT * FROM Sites WHERE id=? AND root_url=?', (site_row['id'], site_row['root_url'])).fetchone()
+        if row and page_row and not conn.execute('SELECT 1 FROM Pages WHERE id=? AND site_id=? AND url=?',
+                                                 (page_row['id'], site_row['id'], page_row['url'])).fetchone():
+            row = None
         conn.close()
         return self._settings(row) if row else None
 

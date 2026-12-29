@@ -524,8 +524,8 @@ def test_a_webhook_out_of_order_is_left_alone_for_the_cycle(web, monkeypatch):
         raise OSError('timeout')
     monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
     monkeypatch.setattr(crawler.requests, 'post', post)
-    for _ in range(3):
-        crawler.notify_change({'page_url': '/a'})
+    for n in range(3):
+        crawler.notify_change({'page_url': '/a', 'new_version_id': n})
     assert len(calls) == 1 and len(_all('SELECT * FROM WebhookQueue')) == 3
 
     class Broken:
@@ -949,3 +949,122 @@ def _with_etag(get):
         status, headers, body = get(url, **kw)
         return status, {**headers, 'etag': '"%s"' % len(body)}, body
     return fetch
+
+
+@pytest.fixture
+def hooked(web, monkeypatch):
+    """One watched page and a webhook. hooked.sent: the events it took."""
+    class Hook:
+        url, sent, code = 'https://hk.example/a', [], 200
+    hook = Hook()
+
+    def post(url, json, timeout):
+        if hook.code == 200:
+            hook.sent.append((json['event'], json['new_version_id']))
+        return type('R', (), {'status_code': hook.code})
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'https://hook.example/x')
+    monkeypatch.setattr(crawler.requests, 'post', post)
+    web[hook.url] = (200, _html('A'))
+    hook.watcher = crawler.SiteWatcher()
+    hook.watcher.add_site(hook.url, only_page=True)
+    hook.watcher.run_cycle()
+    return hook
+
+
+@pytest.mark.parametrize('page, event', [((200, _html('B')), ('changed', 2)), ((404, ''), ('gone', None))])
+def test_an_event_survives_a_crash_before_it_is_sent(web, hooked, monkeypatch, page, event):
+    def killed(change):
+        raise KeyboardInterrupt
+    web[hooked.url] = page
+    with monkeypatch.context() as m:
+        m.setattr(crawler, 'notify_change', killed)
+        with pytest.raises(KeyboardInterrupt):
+            hooked.watcher.run_cycle()
+    for _ in range(2):
+        crawler.SiteWatcher().run_cycle()
+    assert hooked.sent == [event] and db.queued_webhooks() == []
+
+
+def test_events_that_are_always_refused_do_not_hold_up_the_rest(hooked, monkeypatch):
+    sent = []
+
+    def post(url, json, timeout):
+        bad = json['page_url'].startswith('/bad')
+        if not bad:
+            sent.append(json['page_url'])
+        return type('R', (), {'status_code': 500 if bad else 200})
+    monkeypatch.setattr(crawler.requests, 'post', post)
+    for page in ['/bad%d' % i for i in range(crawler.MAX_WEBHOOK_FAILURES)] + ['/x', '/y']:
+        db.queue_webhook({'page_url': page})
+    crawler.send_queued_webhooks()
+    crawler.send_queued_webhooks()
+    assert sent == ['/x', '/y'] and len(db.queued_webhooks()) == crawler.MAX_WEBHOOK_FAILURES
+
+
+def test_a_change_waits_for_a_key_that_cannot_be_read(web, hooked, monkeypatch):
+    web[hooked.url] = (200, _html('B'))
+
+    def unreadable(data):
+        raise PermissionError('keys')
+    with monkeypatch.context() as m:
+        m.setattr(crawler.crypto_asym, 'sign_bytes', unreadable)
+        hooked.watcher.run_cycle()
+    assert _all('SELECT status FROM Pages')[0][0].startswith('failed (the signing key')
+    assert _all('SELECT status FROM Sites') == [('error',)] and hooked.sent == []
+    hooked.watcher.run_cycle()
+    from src import envelope
+    assert hooked.sent == [('changed', 2)] and envelope.verify_all()[1] == []
+
+
+def test_verify_names_a_key_it_cannot_use(hooked, monkeypatch):
+    from src import crypto_asym
+    if not crypto_asym._HAS_LIBSODIUM:
+        pytest.skip('needs PyNaCl')
+    monkeypatch.setattr(sys, 'argv', ['main', 'verify'])
+    broken = db.DB_PATH.parent / 'empty_sk.hex'
+    broken.write_text('')
+    monkeypatch.setattr(crypto_asym, 'SK_PATH', broken)
+    with pytest.raises(SystemExit) as e:
+        main_module.main()
+    assert 'signing key cannot be used' in str(e.value)
+
+
+def test_a_failed_write_does_not_keep_the_database_locked(hooked, monkeypatch):
+    held = []
+    real = db.get_conn
+
+    class Conn:
+        """A connection whose commit fails, as while a reader holds the file."""
+        def __init__(self):
+            held.append(real())
+
+        def __getattr__(self, name):
+            return getattr(held[-1], name)
+
+        def commit(self):
+            raise sqlite3.OperationalError('database is locked')
+    writes = [lambda: db.set_page_status(1, 'failed (x)'), lambda: db.mark_page_archived(1, 'now'), lambda: db.queue_webhook({}),
+              lambda: db.upsert_page(1, 'https://hk.example/new', 'https://hk.example/new'), lambda: db.set_read(1, '', '')]
+    for write in writes:
+        with monkeypatch.context() as m:
+            m.setattr(db, 'get_conn', Conn)
+            with pytest.raises(sqlite3.OperationalError):
+                write()
+        conn = sqlite3.connect(db.DB_PATH, timeout=0)
+        conn.execute('BEGIN EXCLUSIVE')  # raises while someone holds a lock
+        conn.close()
+
+
+def test_a_page_whose_site_was_added_again_during_the_fetch(web, hooked, monkeypatch):
+    fetch = crawler.http_get
+
+    def slow(url, **kw):
+        if url == hooked.url:
+            db.remove_site(1)
+            other = 'https://hk.example/other'
+            site = db.add_site(hooked.url, 'https://hk.example', discover=False)
+            assert (site, db.upsert_page(1, other, other)) == (1, 1)
+        return fetch(url, **kw)
+    monkeypatch.setattr(crawler, 'http_get', slow)
+    hooked.watcher.run_cycle()
+    assert _all('SELECT COUNT(*) FROM PageVersions') == [(0,)] and _all('SELECT status FROM Pages') == [('pending',)]

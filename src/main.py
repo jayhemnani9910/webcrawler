@@ -193,7 +193,10 @@ def main():
             conn.close()
             if not known:  # "0 failed" would read as a pass
                 sys.exit(f'verify: no site with id {args.site}')
-        counts, failures = verify_all(args.site, args.allow_unsigned)
+        try:
+            counts, failures = verify_all(args.site, args.allow_unsigned)
+        except (OSError, ValueError) as e:
+            sys.exit(f'verify: the signing key cannot be used: {e}')
         for vid, url, problems in failures:
             print(f"version {vid}  {url}  {'; '.join(problems)}")
         print(f"{counts['checked']} versions checked, {len(failures)} failed, {counts['unsigned']} unsigned,"

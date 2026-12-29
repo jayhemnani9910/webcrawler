@@ -40,6 +40,7 @@ def ensure_keypair(key_id: str = None):
         # Generate only when the private key is missing. A missing public key is
         # rebuilt from the private one; regenerating would change the node's identity.
         if not sk_path.exists():
+            logger.warning('No signing key at %s, made a new one. Versions signed with another key will not verify.', sk_path)
             sk_path.write_text(SigningKey.generate().encode(encoder=HexEncoder).decode('utf-8'))
         os.chmod(sk_path, 0o600)
         sk = SigningKey(sk_path.read_text().strip(), encoder=HexEncoder)

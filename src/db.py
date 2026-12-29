@@ -1,5 +1,6 @@
 import sqlite3
 import json
+from contextlib import contextmanager
 import os
 import re
 from pathlib import Path
@@ -22,6 +23,18 @@ def get_conn():
     # connection with foreign keys and ON DELETE CASCADE off.
     conn.execute('PRAGMA foreign_keys=ON')
     return conn
+
+@contextmanager
+def writing():
+    """A connection whose changes are all kept, or all dropped on an error. It is
+    closed either way: left open after a failed commit, it kept the database locked."""
+    conn = get_conn()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -395,10 +408,8 @@ def read_pages_anew(cur, old_site):
 
 
 def set_read(version_id, read_as, read_from):
-    conn = get_conn()
-    conn.execute("UPDATE PageVersions SET read_as=?, read_from=? WHERE id=?", (read_as, read_from, version_id))
-    conn.commit()
-    conn.close()
+    with writing() as conn:
+        conn.execute("UPDATE PageVersions SET read_as=?, read_from=? WHERE id=?", (read_as, read_from, version_id))
 
 
 def remove_site(site_id):
@@ -442,42 +453,37 @@ def upsert_page(site_id, url, normalized_url):
     known = find_page(site_id, normalized_url)
     if known:
         return known['id']
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status) VALUES (?, ?, ?, 'pending')",
-                (site_id, url, normalized_url))
-    conn.commit()
-    row = cur.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone()
-    conn.close()
+    with writing() as conn:
+        conn.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status) VALUES (?, ?, ?, 'pending')",
+                     (site_id, url, normalized_url))
+        row = conn.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone()
     return row[0]
 
-def set_page_status(page_id, status):
-    """Record why a page was not read in this crawl, e.g. 'gone (404)'."""
-    conn = get_conn()
-    conn.execute("UPDATE Pages SET status=?, last_checked=? WHERE id=?",
-                 (status, datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), page_id))
-    conn.commit()
-    conn.close()
+def set_page_status(page_id, status, event=None):
+    """Record why a page was not read in this crawl, e.g. 'gone (404)', and queue
+    event, if given, for the webhook. A gone page stays gone through a crawl that
+    could not look, or it would be reported gone again after it."""
+    keep = "status LIKE 'gone%' OR status LIKE 'redirects to%'" if status.startswith(('failed', 'blocked')) else '0'
+    with writing() as conn:
+        conn.execute("UPDATE Pages SET status=CASE WHEN %s THEN status ELSE ? END, last_checked=? WHERE id=?" % keep,
+                     (status, datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), page_id))
+        if event:
+            _queue_webhook(conn, event)
 
 
 def forget_page(page_id):
     """Delete a page nothing was ever stored for."""
-    conn = get_conn()
-    conn.execute("DELETE FROM Pages WHERE id=? AND NOT EXISTS (SELECT 1 FROM PageVersions WHERE page_id=?)", (page_id, page_id))
-    conn.commit()
-    conn.close()
+    with writing() as conn:
+        conn.execute("DELETE FROM Pages WHERE id=? AND NOT EXISTS (SELECT 1 FROM PageVersions WHERE page_id=?)", (page_id, page_id))
 
 
 def mark_page_archived(page_id, archived_at, validators=None):
     """validators: (etag, last_modified) from the server's last 200, sent back on
     the next fetch as If-None-Match / If-Modified-Since. Pass None to keep them."""
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("UPDATE Pages SET last_archived=?, last_checked=?, status='archived' WHERE id=?", (archived_at, archived_at, page_id))
-    if validators is not None:
-        cur.execute("UPDATE Pages SET etag=?, last_modified=? WHERE id=?", (*validators, page_id))
-    conn.commit()
-    conn.close()
+    with writing() as conn:
+        conn.execute("UPDATE Pages SET last_archived=?, last_checked=?, status='archived' WHERE id=?", (archived_at, archived_at, page_id))
+        if validators is not None:
+            conn.execute("UPDATE Pages SET etag=?, last_modified=? WHERE id=?", (*validators, page_id))
 
 def _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0, envelope=None):
     cur.execute(
@@ -499,18 +505,16 @@ def _insert_change(cur, old_vid, new_vid, added_text, removed_text, new_image_ur
 
 
 def insert_page_version(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
-    conn = get_conn()
-    vid = _insert_version(conn.cursor(), site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, witness_tx_id, proof_path, proof_verified)
-    conn.commit()
-    conn.close()
-    return vid
+    with writing() as conn:
+        return _insert_version(conn.cursor(), site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, witness_tx_id, proof_path, proof_verified)
 
 
-def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None, envelope=None, prev_vid=None, read_as=None, read_from=None):
+def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None, envelope=None, prev_vid=None, read_as=None, read_from=None, event=None):
     """Store a version, its search row and, when `change` = (old_vid, added, removed,
     new_image_urls) is given, its Changes row in one transaction. Committed one by
     one, a crash after the version left it with no change, and the next crawl saw
-    the same hash and never wrote one.
+    the same hash and never wrote one. event, the change as the webhook gets it, is
+    given its new_version_id and queued along with it.
 
     prev_vid is the version the caller compared against (None: the page had none).
     Returns None and stores nothing if another crawl added a version since, which
@@ -527,6 +531,9 @@ def insert_version_with_change(site_id, page_id, archived_at, content_text, cont
         if change:
             old_vid, added, removed, new_images = change
             _insert_change(cur, old_vid, vid, added, removed, new_images)
+        if event:
+            event['new_version_id'] = vid
+            _queue_webhook(cur, event)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -640,10 +647,8 @@ def latest_page_version(page_id):
     return row
 
 def insert_change(old_vid, new_vid, added_text, removed_text, new_image_urls):
-    conn = get_conn()
-    _insert_change(conn.cursor(), old_vid, new_vid, added_text, removed_text, new_image_urls)
-    conn.commit()
-    conn.close()
+    with writing() as conn:
+        _insert_change(conn.cursor(), old_vid, new_vid, added_text, removed_text, new_image_urls)
 
 
 def recent_changes(site_id=None, limit=20, offset=0):
@@ -668,13 +673,22 @@ def last_change_id():
 MAX_QUEUED_WEBHOOKS = 1000
 
 
-def queue_webhook(change):
-    conn = get_conn()
+def _queue_webhook(conn, change):
     conn.execute('INSERT INTO WebhookQueue (body, queued_at) VALUES (?, ?)',
                  (json.dumps(change), datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
     conn.execute('DELETE FROM WebhookQueue WHERE id NOT IN (SELECT id FROM WebhookQueue ORDER BY id DESC LIMIT ?)', (MAX_QUEUED_WEBHOOKS,))
-    conn.commit()
+
+
+def queue_webhook(change):
+    with writing() as conn:
+        _queue_webhook(conn, change)
+
+
+def queued_webhook_id(change):
+    conn = get_conn()
+    row = conn.execute('SELECT MAX(id) FROM WebhookQueue WHERE body=?', (json.dumps(change),)).fetchone()
     conn.close()
+    return row[0]
 
 
 def queued_webhooks(limit=MAX_QUEUED_WEBHOOKS):
@@ -685,7 +699,10 @@ def queued_webhooks(limit=MAX_QUEUED_WEBHOOKS):
 
 
 def drop_queued_webhook(queue_id):
-    conn = get_conn()
-    conn.execute('DELETE FROM WebhookQueue WHERE id=?', (queue_id,))
-    conn.commit()
-    conn.close()
+    with writing() as conn:
+        conn.execute('DELETE FROM WebhookQueue WHERE id=?', (queue_id,))
+
+
+def move_queued_webhook_last(queue_id):
+    with writing() as conn:
+        conn.execute('UPDATE WebhookQueue SET id=(SELECT MAX(id) + 1 FROM WebhookQueue) WHERE id=?', (queue_id,))

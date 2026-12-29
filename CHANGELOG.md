@@ -50,6 +50,9 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- A change or gone page found just before a crash or restart still reaches the webhook, and a few events it always refuses no longer hold up the rest.
+- When the signing key cannot be read, a new version waits for the next crawl instead of being stored unsigned.
+- A failed database write no longer leaves the database locked.
 - Sites added by the first versions, stored without `http://`, were never crawled. Upgrading repairs them.
 - On pages of 200 lines or more that repeat lines such as "In stock", a change listed unchanged lines as removed and added.
 - Search finds words inside Chinese, Japanese and Thai sentences.
