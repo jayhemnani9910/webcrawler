@@ -473,6 +473,8 @@ class SiteWatcher:
         if site_row['discover']:
             ua = site_row['user_agent'] or USER_AGENT
             candidates = {root, *parse_sitemap_urls(root, robots_txt, ua)}
+            if utils.is_site_url(site_row['root_url'] or '', urlparse(root).netloc):
+                candidates.add(site_row['root_url'])  # the page typed at add-site; it may not be up yet
             try:
                 # A disallowed homepage only hides its links; other pages may be allowed.
                 if self._allowed(parser, ua, root):
