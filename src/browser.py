@@ -177,7 +177,7 @@ class Browser:
                 # Chromium wraps text and images in a page of its own.
                 if not headers['content-type'].lower().startswith('text/plain'):
                     return r.status, headers, ''
-                html = r.text()
+                html = page.evaluate('max => document.documentElement.textContent.slice(0, max + 1)', MAX_BODY_BYTES)
             else:
                 html = self._html(page)
             if self._strayed(url, page):  # again: a script can move a page once it has loaded

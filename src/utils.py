@@ -4,6 +4,7 @@ import string
 from collections import Counter
 from urllib.parse import urldefrag, urlparse, urljoin, urlunparse, parse_qsl, quote, urlencode
 import hashlib
+import idna
 import soupsieve
 from bs4 import BeautifulSoup, NavigableString, Tag
 from readability import Document
@@ -29,10 +30,23 @@ def normalize_root(url: str) -> str:
     p = urlparse(url)
     return f"{p.scheme.lower() or 'https'}://{p.netloc.lower()}"
 
+def ascii_host(netloc: str) -> str:
+    """netloc in lower case, "münchen.de" as the "xn--mnchen-3ya.de" that a server
+    puts in its links and redirects."""
+    netloc = netloc.lower()
+    if netloc.isascii():
+        return netloc
+    host, colon, port = netloc.partition(':')
+    try:
+        return idna.encode(host, uts46=True).decode('ascii') + colon + port
+    except idna.IDNAError:
+        return netloc
+
+
 def normalize_url(url: str, root_netloc: str) -> str:
     p = urlparse(url)
     scheme = p.scheme or 'https'
-    netloc = p.netloc.lower()
+    netloc = ascii_host(p.netloc)
     # /caf%c3%a9, /caf%C3%A9 and /café are one address.
     path = re.sub('%[0-9a-fA-F]{2}', lambda m: m[0].upper(), quote(p.path, safe=string.punctuation)) or '/'
     # drop tracking params
@@ -46,7 +60,7 @@ def normalize_url(url: str, root_netloc: str) -> str:
     # Fold only "www." into the root host. Folding every subdomain gave
     # blog.example.com/about and example.com/about one normalized_url, and the
     # unique key on it dropped the second page.
-    if netloc_cmp.removeprefix('www.') == root_cmp.removeprefix('www.'):
+    if netloc_cmp.removeprefix('www.') == ascii_host(root_cmp).removeprefix('www.'):
         netloc = root_netloc
     return urlunparse((scheme, netloc, path.rstrip('/') or '/', '', query, ''))
 
@@ -56,7 +70,13 @@ def same_address(a: str, b: str, root_netloc: str) -> bool:
 
 def extract_readable_text(html: str) -> str:
     try:
-        doc = Document(html)
+        # A tag with many thousands of attributes keeps the parser below busy for
+        # minutes, and the rest of the crawl waiting. This one is quick at it.
+        page = BeautifulSoup(html, 'lxml')
+        crowded = [tag for tag in page.find_all(True) if len(tag.attrs) > 1000]
+        for tag in crowded:
+            tag.attrs = {}
+        doc = Document(str(page) if crowded else html)
         content = doc.summary()
         soup = BeautifulSoup(content, 'lxml')
         text = soup.get_text('\n')
@@ -76,6 +96,8 @@ BLOCK_TAGS = {'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd'
 # On the same line, but not glued to what follows.
 SPACED_TAGS = {'td', 'th', 'button', 'label', 'select', 'textarea'}
 UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
+
+HIDDEN = object()
 
 
 def _is_hidden(tag):
@@ -104,21 +126,20 @@ def check_selector(selector: str):
 
 
 def extract_page_text(html: str, selector: str = None) -> str:
-    """All the text a visitor sees, menus aside, one line per block or table row.
+    """All the text of a page, menus aside, one line per block or table row.
     With a CSS selector, only the text inside the elements it matches.
+
+    Text the page hides is kept as "[hidden: ...]": a closed tab can hold the price,
+    and "Sold out" shown in place of "In stock" is a change too.
 
     extract_readable_text keeps only the main article and can drop a price table
     or an opening-hours box whole, so a change there was never noticed."""
-    # What the page hides counts only when there is nothing else: some hide all of
-    # it until their scripts have run.
     soup = BeautifulSoup(html, 'lxml')
-    return _text_of(soup, selector, False) or _text_of(soup, selector, True)
-
-
-def _text_of(soup, selector, hidden_too):
     out = []
+    hidden_from = None  # where in out the hidden text being read starts
     # A stack, not recursion: broken pages nest deeper than Python allows. Strings
-    # on it are separators to write once the tag before them is done.
+    # on it are separators to write once the tag before them is done, None ends
+    # hidden text.
     stack = [(soup, False)]
     if selector:
         matches = soup.select(selector)
@@ -129,15 +150,32 @@ def _text_of(soup, selector, hidden_too):
             if not any(id(parent) in ids for parent in m.parents):
                 stack.append(('\n', False))
                 in_pre = m.name == 'pre' or m.find_parent('pre') is not None
+                hidden = _is_hidden(m) or any(_is_hidden(parent) for parent in m.parents)
+                if hidden:
+                    stack.append((None, False))
                 stack.extend((child, in_pre) for child in reversed(m.contents))
+                if hidden:
+                    stack.append((HIDDEN, False))
     while stack:
         node, in_pre = stack.pop()
-        if type(node) is NavigableString:
+        if node is HIDDEN:
+            hidden_from = len(out)
+        elif node is None:
+            text = ''.join(out[hidden_from:])
+            if text.strip():
+                start = len(text) - len(text.lstrip())
+                end = len(text.rstrip())
+                out[hidden_from:] = [text[:start], '[hidden: ', text[start:end], ']', text[end:]]
+            hidden_from = None
+        elif type(node) is NavigableString:
             # Line breaks in the source are only spaces on screen, except in <pre>.
             out.append(node if in_pre else re.sub(r'\s+', ' ', node))
         elif type(node) is str:
             out.append(node)
-        elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS and (hidden_too or not _is_hidden(node)):
+        elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS:
+            if hidden_from is None and _is_hidden(node):
+                hidden_from = len(out)
+                stack.append((None, False))
             if node.name in BLOCK_TAGS:
                 out.append('\n')
                 stack.append(('\n', False))
@@ -314,8 +352,8 @@ def is_same_site(netloc: str, root_netloc: str) -> bool:
     A plain endswith() lets "notexample.com" pass against "example.com", so the
     subdomain arm needs the leading dot.
     """
-    netloc = (netloc or '').lower()
-    root_netloc = (root_netloc or '').lower().removeprefix('www.')
+    netloc = ascii_host(netloc or '')
+    root_netloc = ascii_host(root_netloc or '').removeprefix('www.')
     return netloc == root_netloc or netloc.endswith('.' + root_netloc)
 
 

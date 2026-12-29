@@ -79,7 +79,7 @@ MAX_SITEMAP_URLS = 500
 MAX_SITEMAP_BYTES = 10_000_000
 
 
-def parse_sitemap_urls(root_url, robots_txt=''):
+def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
     """Page URLs from the sitemaps robots.txt names, /sitemap.xml and /sitemap_index.xml.
 
     A <sitemapindex> lists other sitemaps, not pages; those are fetched in
@@ -106,7 +106,7 @@ def parse_sitemap_urls(root_url, robots_txt=''):
         if leads_inside(root_url, url):
             continue
         try:
-            status, content = get_file(url, USER_AGENT, MAX_SITEMAP_BYTES)
+            status, content = get_file(url, user_agent, MAX_SITEMAP_BYTES)
             if status != 200:
                 continue
             if content[:2] == b'\x1f\x8b':  # sitemap.xml.gz, sent as a file
@@ -346,6 +346,7 @@ class SiteWatcher:
         crawl_delay = 1
         robots_txt = ''
         parser = None
+        ua = self._get_site_user_agent(site_id) or USER_AGENT
         try:
             if _HAS_REPPY:
                 # Reppy can fetch remote robots.txt and parse it
@@ -356,14 +357,14 @@ class SiteWatcher:
                 except Exception:
                     parser = None
             else:
-                robots_txt = fetch_robots(root) or ''
+                robots_txt = fetch_robots(root, ua) or ''
                 parser = robots.Rules(robots_txt)
                 # Only the group for our agent counts; the old line scan took the
                 # last Crawl-delay in the file, whichever bot it was meant for.
-                crawl_delay = robots_crawl_delay(parser, user_agent or USER_AGENT) or 1
+                crawl_delay = robots_crawl_delay(parser, ua) or 1
         except Exception:
             parser = None
-        candidates = {root, *parse_sitemap_urls(root, robots_txt)}
+        candidates = {root, *parse_sitemap_urls(root, robots_txt, ua)}
         # update DB with robots
         with db.writing() as conn:
             # Not the delay: every crawl reads it from robots.txt, and Sites.crawl_delay
@@ -451,9 +452,9 @@ class SiteWatcher:
         candidates = set()
         home = None
         if site_row['discover']:
-            candidates = {root, *parse_sitemap_urls(root, robots_txt)}
+            ua = site_row['user_agent'] or USER_AGENT
+            candidates = {root, *parse_sitemap_urls(root, robots_txt, ua)}
             try:
-                ua = site_row['user_agent'] or USER_AGENT
                 # A disallowed homepage only hides its links; other pages may be allowed.
                 if self._allowed(parser, ua, root):
                     self._maybe_sleep(site_id, crawl_delay)

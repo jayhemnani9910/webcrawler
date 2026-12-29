@@ -376,7 +376,8 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
         if discover:
             # "https://a.com", "https://a.com/" and "https://www.a.com" are one site.
             bare = normalized_root.replace('://www.', '://', 1)
-            row = cur.execute("SELECT id FROM Sites WHERE discover=1 AND normalized_root IN (?, ?)",
+            row = cur.execute("SELECT id FROM Sites WHERE discover=1 AND normalized_root IN (?, ?)"
+                              " ORDER BY active DESC, id",
                               (bare, bare.replace('://', '://www.', 1))).fetchone()
         if row is None:
             row = cur.execute("SELECT id, discover FROM Sites WHERE root_url=?", (root_url,)).fetchone()

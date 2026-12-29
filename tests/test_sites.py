@@ -3,6 +3,7 @@ import itertools
 import random
 import sqlite3
 import sys
+import time
 from collections import Counter
 
 import pytest
@@ -1083,15 +1084,26 @@ def test_a_page_whose_site_was_added_again_during_the_fetch(web, hooked, monkeyp
     assert _all('SELECT COUNT(*) FROM PageVersions') == [(0,)] and _all('SELECT status FROM Pages') == [('pending',)]
 
 
-def test_hidden_text_is_not_on_the_page():
+def test_hidden_text_is_marked():
     def text(html, *a):
         return utils.extract_page_text(html, *a)
-    first, second = '<b>$10</b><b hidden>$20</b>', '<b style="color:red; Display: none">$10</b><b>$20</b>'
-    assert (text(first), text(second)) == ('$10', '$20')
-    assert text('<div><i hidden>a</i>b</div>', 'div') == 'b'
-    # Hidden until its scripts have run, or picked by the owner: better than nothing.
-    assert text('<body style="display:none"><p>All</p></body>') == 'All'
-    assert text('<p>x</p><i id="p" hidden>5</i>', '#p') == '5'
+    assert text('<b>$10</b> <b hidden>$20</b>') == '$10 [hidden: $20]'
+    assert text('<b style="color:red; Display: none">$10</b> <b>$20</b>') == '[hidden: $10] $20'
+    # A closed tab: what is in it is still watched.
+    assert text('<h1>Fees</h1><div style="display:none"><p>a</p><p hidden>$5</p></div><p>end</p>') == 'Fees\n[hidden: a\n$5]\nend'
+    assert text('<p>x</p><div hidden><input> </div><p>y</p>') == 'x\ny'
+    stock = '<p class="s"%s>Sold out</p><p class="s"%s>In stock</p>'
+    assert text(stock % (' hidden', ''), '.s') == '[hidden: Sold out]\nIn stock'
+    assert text(stock % ('', ' hidden'), '.s') == 'Sold out\n[hidden: In stock]'
+    assert text('<div hidden><i id="p">5</i></div>', '#p') == '[hidden: 5]'
+
+
+def test_many_attributes_do_not_stall_the_main_article():
+    article = '<p>%s</p>' % ('Long enough to be the main article, with commas. ' * 20)
+    start = time.time()
+    assert 'main article' in utils.extract_readable_text('<html><body><div %s>%s</div></body></html>' % (
+        ' '.join('on%d="x"' % i for i in range(100000)), article))
+    assert time.time() - start < 10
 
 
 def test_a_selector_does_not_fit_plain_text(web, monkeypatch):
@@ -1173,3 +1185,32 @@ def test_a_webhook_that_never_finishes_its_answer(web, monkeypatch):
         assert crawler._post_webhook({'page_url': 'a'}) is True
         assert done.wait(5)  # hung up on
         server.shutdown()
+
+
+def test_a_site_with_an_accented_name():
+    root, ascii_root = 'https://münchen.example', 'https://xn--mnchen-3ya.example'
+    netloc = 'münchen.example'
+    assert utils.is_site_url(ascii_root + '/a', netloc) and utils.is_site_url('https://www.xn--mnchen-3ya.example/a', netloc)
+    assert not utils.is_site_url('https://xn--mnchen-3ya.example.evil.example/', netloc)
+    assert utils.same_address(ascii_root + '/a', root + '/a', netloc)
+    assert utils.normalize_url(ascii_root + '/a', netloc) == root + '/a'  # keys of older databases stay
+    assert utils.is_site_url(root + ':8443/a', 'xn--mnchen-3ya.example:8443')
+
+
+def test_robots_and_sitemaps_are_asked_for_as_the_sites_agent(monkeypatch):
+    asked = []
+    monkeypatch.setattr(crawler, 'get_file', lambda url, ua, *a: asked.append((url, ua)) or (404, b''))
+    monkeypatch.setattr(crawler, 'http_get', lambda url, ua=None, *a, **k: (200, {'content-type': 'text/html'}, _html('Hi')))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://agent.example', user_agent='Mine/1')
+    sw.run_cycle()
+    assert len(asked) >= 6 and {ua for _, ua in asked} == {'Mine/1'}
+
+
+def test_adding_a_merged_site_again_finds_the_one_in_use(web):
+    conn = db.get_conn()
+    conn.execute("INSERT INTO Sites (id, root_url, normalized_root, active) VALUES (1, 'https://m.example', 'https://m.example', 0),"
+                 " (2, 'https://m.example/menu', 'https://m.example', 1)")
+    conn.commit()
+    conn.close()
+    assert db.add_site('https://m.example', 'https://m.example') == 2
