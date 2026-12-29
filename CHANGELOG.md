@@ -16,8 +16,13 @@ There are no tagged releases yet.
 - Sitemap index files are followed (up to 20 sitemaps, 500 pages).
 - `WPS_WEBHOOK_URL`: each detected change is POSTed there as JSON.
 - Each site shows how its last crawl went: ok, partial or error.
+- `run --once` crawls one time and exits. The systemd unit and the cron line use it.
+- `verify` checks the hash, signature and chain of every stored version.
+- Per-site ignore patterns: matching text does not count as a change.
 
 ### Changed
+- New versions are signed over their URL, time, hash and previous version, not the text alone. Older versions stay valid.
+- Pages are unique per site. Databases from before are rebuilt on the first start.
 - README rewritten around what the code does today.
 - `.gitignore` covers all `.env*` files, `anchors/` and `archivebox_data/`.
 - Search pages in SQL, best match first, with totals and facets counted in SQL. `page` and `per_page` are checked.
@@ -29,6 +34,10 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- `docker compose up` on a fresh clone no longer dies on `/app/logs`; keys, anchors and logs live on the data volume.
+- Prometheus scrapes port 1212, where the app listens.
+- The systemd service can write its logs, keys and anchors, and exits after each crawl so the timer can start the next one.
+- Two watches that cover the same page both keep it.
 - Unused imports and other hits from ruff's default rules.
 - The proof upgrader checks the stamp on the OTSD server, not the local copy, so proofs can finally verify.
 - Merkle deltas are signed with the same key path as everything else, KMS included.

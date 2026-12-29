@@ -50,6 +50,32 @@ def extract_readable_text(html: str) -> str:
         text = '\n'.join([line.strip() for line in text.splitlines() if line.strip()])
         return text
 
+def compile_ignore_patterns(patterns: str) -> list:
+    """One regular expression per line; blank lines are skipped. Raises
+    ValueError naming the first line that is not a valid expression."""
+    compiled = []
+    for line in (patterns or '').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rx = re.compile(line, re.MULTILINE)
+        except re.error as e:
+            raise ValueError('%s: %s' % (line, e)) from e
+        compiled.append(rx)
+    return compiled
+
+
+def drop_ignored(text: str, compiled: list) -> str:
+    """text without what the patterns match, for comparing two versions. Lines
+    left blank go too, so an ignored line that comes and goes is no change."""
+    if not compiled:
+        return text
+    for rx in compiled:
+        text = rx.sub('', text)
+    return '\n'.join(line.strip() for line in text.splitlines() if line.strip())
+
+
 def hash_text(text: str) -> str:
     h = hashlib.sha256()
     if isinstance(text, str):

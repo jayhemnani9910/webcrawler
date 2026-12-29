@@ -341,3 +341,39 @@ def test_saved_robots_rules_survive_an_unreachable_robots_txt(site):
     site.crawl()
     assert _versions(site.id, p) == []
     assert _site_row(site.id)['robots_txt'] == 'User-agent: *\nDisallow: /private'
+
+
+def _set_ignore(site_id, patterns):
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET ignore_patterns=? WHERE id=?', (patterns, site_id))
+    conn.commit()
+    conn.close()
+
+
+def test_ignored_text_is_not_a_change(site):
+    a = site.root + '/a'
+    body = 'Bread costs %s dollars today</p><p>Last updated: %s</p><p>%s views'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page(body % (4, 'Monday', 10)))}
+    _set_ignore(site.id, 'Last updated: .*\n\n\\d+ views')
+    site.crawl()
+    assert 'Last updated: Monday' in _versions(site.id, a)[0]['content_text']  # stored whole
+    site.pages[a] = (200, _page(body % (4, 'Tuesday', 11)))
+    site.crawl()
+    assert len(_versions(site.id, a)) == 1
+    site.pages[a] = (200, _page(body % (6, 'Friday', 99)))
+    site.crawl()
+    assert len(_versions(site.id, a)) == 2
+    change = _changes(site.id)[0]
+    assert change['added_text'] == 'Bread costs 6 dollars today' and 'Monday' not in change['removed_text']
+    # Dropping the patterns brings no change by itself while the page stays the same.
+    _set_ignore(site.id, None)
+    site.crawl()
+    assert len(_versions(site.id, a)) == 2
+
+
+def test_a_broken_ignore_pattern_does_not_stop_the_crawl(site):
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('some words'))}
+    _set_ignore(site.id, '(')
+    site.crawl()
+    assert len(_versions(site.id, a)) == 1

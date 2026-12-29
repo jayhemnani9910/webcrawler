@@ -91,6 +91,11 @@ def init_db():
             cur.execute("ALTER TABLE Sites ADD COLUMN user_agent TEXT")
         except Exception:
             pass
+    if 'ignore_patterns' not in cols:
+        try:
+            cur.execute("ALTER TABLE Sites ADD COLUMN ignore_patterns TEXT")
+        except sqlite3.OperationalError:
+            pass  # another process added it first
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
     for col in ('etag', 'last_modified'):
         if col not in page_cols:

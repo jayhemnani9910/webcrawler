@@ -250,6 +250,12 @@ class SiteWatcher:
                 crawl_delay = max(crawl_delay, robots_crawl_delay(parser, ua) or 0)
         except Exception:
             parser = None
+        try:
+            ignore = utils.compile_ignore_patterns(site_row['ignore_patterns'])
+        except ValueError as e:
+            # The edit form refuses these; one can still be written to the database by hand.
+            logger.warning('Ignore patterns of site id=%s are not used: %s', site_id, e)
+            ignore = []
         # refresh candidate list
         sitemap_urls = parse_sitemap_urls(root)
         candidates = {root, *sitemap_urls}
@@ -368,7 +374,11 @@ class SiteWatcher:
             h = utils.hash_text(text)
             images = utils.extract_image_urls(html, url)
             last_ver = db.latest_page_version(page_id)
-            if last_ver and last_ver['content_hash'] == h:
+            # Patterns only decide what counts as a change; the stored text stays
+            # whole. Both sides are filtered, so editing the patterns is no change.
+            old_seen = utils.drop_ignored(last_ver['content_text'], ignore) if last_ver else None
+            new_seen = utils.drop_ignored(text, ignore)
+            if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
@@ -382,7 +392,7 @@ class SiteWatcher:
                 signature = None
             change = None
             if last_ver:
-                added, removed = utils.compute_diff(last_ver['content_text'], text)
+                added, removed = utils.compute_diff(old_seen, new_seen)
                 old_images = []
                 try:
                     old_images = json.loads(last_ver['image_urls']) if last_ver['image_urls'] else []

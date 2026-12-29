@@ -39,7 +39,7 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 1. `add-site` reads `robots.txt`, `/sitemap.xml` and `/sitemap_index.xml` (following a sitemap index to its child sitemaps, up to 20 sitemaps and 500 pages), and up to 30 same-site links from the homepage. Links to `/login`, `/admin`, `/signup` and `/search` are skipped.
 2. Each crawl asks ArchiveBox (`archivebox add`) to snapshot the page and reads the HTML back from its index. If ArchiveBox isn't installed or has nothing, it fetches the page directly, sending back the `ETag` and `Last-Modified` the server gave last time.
 3. `robots.txt` is fetched again on every crawl. Pages it disallows are skipped, and page fetches wait out the `Crawl-delay` its rules give this crawler (1 second if none, at most an hour), or the delay set on the edit page if that is longer.
-4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. readability-lxml pulls out the main text, and the text is hashed with SHA-256. Same hash as last time means no new version.
+4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. readability-lxml pulls out the main text, and the text is hashed with SHA-256. Same hash as last time means no new version. Text that matches the site's ignore patterns (set on the edit page, one regular expression per line) does not count as a change.
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
 6. Each version gets a signed record: the page URL, the time, the text's hash, and the hash of the previous version's record. It is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured. `verify` recomputes all of it and names every version that was edited, or that follows a removed one. It cannot tell when the newest versions of a page were deleted, and someone holding your key can re-sign anything.
 7. The record's hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file, which proves nothing to others, is written to `anchors/`.
@@ -52,7 +52,7 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 |-------|--------------|
 | `/` | Watched sites with page counts and last crawl time |
 | `/site/<id>` | Pages of a site and how many versions each has |
-| `/site/<id>/edit` | Turn a site on or off, set its user agent and crawl delay |
+| `/site/<id>/edit` | Turn a site on or off, set its user agent, crawl delay and ignore patterns |
 | `/search` | Search with site and month facets, paginated; each hit names its page and links to the stored version |
 | `/page/<id>` | A page's stored versions, newest first |
 | `/version/<id>` | One stored version of a page, with links to the older and newer one |

@@ -1,7 +1,7 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
 from urllib.parse import quote, urlparse
-from . import db
+from . import db, utils
 import os
 try:
   from prometheus_client import generate_latest, Counter, CollectorRegistry, CONTENT_TYPE_LATEST
@@ -48,6 +48,7 @@ def _page(title, body):
   nav { margin-bottom: 1rem; padding-bottom: .5rem; border-bottom: 1px solid #ccc; }
   nav a { margin-right: 1rem; }
   input[type=text], input[name=q] { width: 100%; max-width: 40rem; box-sizing: border-box; }
+  textarea { width: 100%; max-width: 40rem; box-sizing: border-box; font-family: ui-monospace, monospace; }
   input, button { font: inherit; padding: .25rem .5rem; }
   li { margin-bottom: .25rem; }
   .facets { display: flex; flex-wrap: wrap; gap: 2rem; }
@@ -88,6 +89,9 @@ EDIT_TMPL = _page('Edit site', '''
   <label>Active: <input type="checkbox" name="active" {% if site.active %}checked{% endif %}></label><br>
   <label>User Agent: <input type="text" name="user_agent" value="{{site.user_agent or ''}}"></label><br>
   <label>Crawl Delay (seconds): <input type="number" name="crawl_delay" value="{{site.crawl_delay or 1}}"></label><br>
+  <label>Ignore when comparing (one regular expression per line):<br>
+  <textarea name="ignore_patterns" rows="5" placeholder="Last updated: .*&#10;\\d+ views">{{site.ignore_patterns or ''}}</textarea></label><br>
+  <small>Matching text is left out when a page is checked for changes, so dates and counters do not count. Stored versions keep the full text.</small><br>
   <input type="submit" value="Save">
 </form>
 <p><a href="/site/{{site.id}}">Back</a></p>
@@ -194,7 +198,15 @@ def site_edit(site_id):
       crawl_delay = 1
     # The crawler sleeps for this long between requests; keep it within an hour.
     crawl_delay = min(max(crawl_delay, 0), 3600)
-    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=? WHERE id=?', (active, user_agent, crawl_delay, site_id))
+    # A post without the field (a script written before it existed) keeps the patterns.
+    ignore_patterns = request.form.get('ignore_patterns', site['ignore_patterns'])
+    try:
+      utils.compile_ignore_patterns(ignore_patterns)
+    except ValueError as e:
+      conn.close()
+      return 'Not a valid regular expression: %s' % escape(str(e)), 400
+    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, ignore_patterns=? WHERE id=?',
+                (active, user_agent, crawl_delay, (ignore_patterns or '').strip() or None, site_id))
     conn.commit()
     conn.close()
     return redirect(url_for('site_view', site_id=site_id))
