@@ -873,6 +873,26 @@ def test_search_in_a_long_price_list_does_not_take_minutes(web):
     assert '<b>stock</b>' in hits[0]['snippet'] and len(hits[0]['snippet']) < 300
 
 
+def test_many_new_pages_do_not_keep_a_known_one_from_its_turn(web, monkeypatch):
+    base = 'https://news.example'
+    web[base] = (200, 'Home')
+    web[base + '/prices'] = (200, 'Price 5')
+    listed = [base + '/prices']
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda *a: list(listed))
+    sw = crawler.SiteWatcher()
+    sw.add_site(base)
+    sw.run_cycle()
+    # From now on more new stories than one crawl has time for, each time.
+    monkeypatch.setattr(crawler, 'MAX_SITE_SECONDS', -1)
+    web[base + '/prices'] = (200, 'Price 6')
+    for day in range(4):
+        for n in range(5):
+            web['%s/story-%s-%s' % (base, day, n)] = (200, 'Story')
+            listed.append('%s/story-%s-%s' % (base, day, n))
+        sw.run_cycle()
+    assert _all('SELECT added_text FROM Changes') == [('Price 6',)]
+
+
 def test_a_page_inside_this_network_is_not_read(web, monkeypatch):
     root, inside = 'https://pub.example', 'https://in.pub.example/router'
     web[root] = (200, _html('Home') + '<a href="%s">x</a>' % inside)

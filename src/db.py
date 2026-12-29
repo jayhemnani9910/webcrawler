@@ -152,7 +152,7 @@ def init_db():
         except sqlite3.OperationalError:
             pass  # another process added it first
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
-    # last_checked: when a crawl last tried the page, whatever came of it.
+    # last_checked: when a crawl last tried the page, whatever came of it, or found it.
     # typed: given to add-site, so kept even while it answers 404.
     for col in ('etag', 'last_modified', 'last_checked', 'typed'):
         if col not in page_cols:
@@ -533,8 +533,10 @@ def upsert_page(site_id, url, normalized_url):
     if known:
         return known['id']
     with writing() as conn:
-        conn.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status) VALUES (?, ?, ?, 'pending')",
-                     (site_id, url, normalized_url))
+        # A new page waits its turn behind the known ones: put first, the new pages of a
+        # busy site took all of each crawl's time, and the known ones were never read again.
+        conn.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status, last_checked) VALUES (?, ?, ?, 'pending', ?)",
+                     (site_id, url, normalized_url, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
         row = conn.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone()
     return row[0]
 
