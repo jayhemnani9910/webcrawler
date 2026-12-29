@@ -39,9 +39,10 @@ def init_db():
         id INTEGER PRIMARY KEY,
         site_id INTEGER,
         url TEXT,
-        normalized_url TEXT UNIQUE,
+        normalized_url TEXT,
         status TEXT,
         last_archived TEXT,
+        UNIQUE(site_id, normalized_url),
         FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
     );
     CREATE TABLE IF NOT EXISTS PageVersions (
@@ -97,6 +98,8 @@ def init_db():
                 cur.execute("ALTER TABLE Pages ADD COLUMN %s TEXT" % col)
             except sqlite3.OperationalError:
                 pass  # another process added it first
+    conn.commit()
+    _make_pages_unique_per_site(conn)
     # ensure PageVersions has archive_source column
     pv_cols = [r[1] for r in cur.execute("PRAGMA table_info(PageVersions)").fetchall()]
     if 'archive_source' not in pv_cols:
@@ -196,6 +199,51 @@ def init_db():
     conn.commit()
     conn.close()
 
+def _pages_unique_on_url_alone(conn):
+    for idx in conn.execute("PRAGMA index_list(Pages)").fetchall():
+        if idx['unique'] and [c['name'] for c in conn.execute('PRAGMA index_info("%s")' % idx['name'])] == ['normalized_url']:
+            return True
+    return False
+
+
+def _make_pages_unique_per_site(conn):
+    """Older databases had normalized_url unique across every site, so when two
+    watches overlapped (example.com and blog.example.com) the second one silently
+    lost the shared pages. SQLite cannot drop a constraint, so rebuild the table,
+    keeping every id. All or nothing: a failure leaves the old table as it was."""
+    if not _pages_unique_on_url_alone(conn):
+        return
+    # Dropping the old table with foreign keys on would delete or orphan versions.
+    # The pragma is ignored inside a transaction, so it goes first.
+    conn.execute('PRAGMA foreign_keys=OFF')
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        # Another process may have rebuilt it while this one waited for the lock.
+        if _pages_unique_on_url_alone(conn):
+            cols = 'id, site_id, url, normalized_url, status, last_archived, etag, last_modified'
+            conn.execute("""CREATE TABLE Pages_new (
+                id INTEGER PRIMARY KEY,
+                site_id INTEGER,
+                url TEXT,
+                normalized_url TEXT,
+                status TEXT,
+                last_archived TEXT,
+                etag TEXT,
+                last_modified TEXT,
+                UNIQUE(site_id, normalized_url),
+                FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
+            )""")
+            conn.execute('INSERT INTO Pages_new (%s) SELECT %s FROM Pages' % (cols, cols))
+            conn.execute('DROP TABLE Pages')
+            conn.execute('ALTER TABLE Pages_new RENAME TO Pages')
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute('PRAGMA foreign_keys=ON')
+
+
 def add_site(root_url, normalized_root, user_agent=None):
     conn = get_conn()
     cur = conn.cursor()
@@ -215,7 +263,7 @@ def upsert_page(site_id, url, normalized_url):
     cur.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status) VALUES (?, ?, ?, 'pending')",
                 (site_id, url, normalized_url))
     conn.commit()
-    row = cur.execute("SELECT id FROM Pages WHERE normalized_url=?", (normalized_url,)).fetchone()
+    row = cur.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone()
     conn.close()
     return row[0]
 
