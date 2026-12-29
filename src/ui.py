@@ -1,8 +1,9 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from . import db, utils
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -33,6 +34,31 @@ app.jinja_env.globals['site_name'] = db.site_name
 def id_too_large(e):
     # An id past SQLite's integer range cannot exist; it raised a 500.
     return 'Not found', 404
+
+
+def _known_host(host):
+    """True for the names this server can really have: an IP address, localhost, a
+    name without a dot or ending in .local, or one listed in WPS_ALLOWED_HOSTS."""
+    name = (urlsplit('//' + host).hostname or '').rstrip('.')
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    allowed = [h.strip().lower() for h in os.environ.get('WPS_ALLOWED_HOSTS', '').split(',')]
+    return bool(name) and ('.' not in name or name.endswith(('.localhost', '.local')) or name in allowed)
+
+
+@app.before_request
+def refuse_foreign_host():
+    # There is no login. A page open in the owner's browser can point its own domain
+    # at 127.0.0.1, and could then read everything here and post the edit form.
+    try:
+        known = _known_host(request.host)
+    except ValueError:
+        known = False
+    if not known:
+        return 'Unknown host name. To use it, add it to WPS_ALLOWED_HOSTS.', 403, {'Content-Type': 'text/plain'}
 
 
 def _require_admin():

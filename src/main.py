@@ -187,11 +187,15 @@ def main():
             print('Proof worker shutting down')
         return
     if args.cmd == 'web':
-        from waitress import serve
+        from waitress import create_server
         from .ui import app
         host = f'[{args.host}]' if ':' in args.host else args.host
+        try:
+            server = create_server(app, host=args.host, port=args.port)
+        except (OSError, ValueError) as e:
+            sys.exit(f'web: cannot listen on {host}:{args.port}: {e}')
         print(f'web UI on http://{host}:{args.port}', flush=True)
-        serve(app, host=args.host, port=args.port)
+        server.run()
         return
     if args.cmd == 'search':
         if not args.query.strip():

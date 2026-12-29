@@ -1,6 +1,10 @@
 Website Watcher API
 ====================
 
+Every route answers 403 when the Host header is a domain name that is not in
+`WPS_ALLOWED_HOSTS` (comma-separated). IP addresses, localhost, names without a dot
+and .local names always work.
+
 Endpoints
 ---------
 
