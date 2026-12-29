@@ -1639,3 +1639,11 @@ def test_search_filters_add_up(web):
     assert 'q=commonword&date=%s&site=1"' % month in page
     page = app.test_client().get('/search?q=commonword&date=' + month).get_data(as_text=True)
     assert 'q=commonword&site=2&date=%s"' % month in page
+
+
+def test_adding_a_page_again_says_that_it_keeps_its_selector(web):
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://lamp.example/a', only_page=True, css_selector='#price')
+    assert sw.notes == []
+    sw.add_site('https://lamp.example/a', only_page=True)
+    assert len(sw.notes) == 1 and 'keeps its selector #price' in sw.notes[0]

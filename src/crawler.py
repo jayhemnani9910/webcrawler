@@ -357,6 +357,8 @@ class SiteWatcher:
         if old and css_selector and old['css_selector'] and old['css_selector'] != css_selector:
             self.notes.append('it was already watched with the selector %s; that is now %s. To watch both, use "%s, %s"' % (
                 old['css_selector'], css_selector, old['css_selector'], css_selector))
+        elif old and not css_selector and old['css_selector']:
+            self.notes.append('it keeps its selector %s; empty that on its edit page to watch all of it' % old['css_selector'])
         conn = db.get_conn()
         site = conn.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
         conn.close()
