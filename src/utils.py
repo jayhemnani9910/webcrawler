@@ -65,6 +65,8 @@ def extract_readable_text(html: str) -> str:
 BLOCK_TAGS = {'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt',
               'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'legend',
               'li', 'main', 'ol', 'option', 'p', 'pre', 'section', 'summary', 'table', 'tr', 'ul'}
+# On the same line, but not glued to what follows.
+SPACED_TAGS = {'td', 'th', 'button', 'label', 'select', 'textarea'}
 UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
 
 
@@ -75,7 +77,7 @@ def check_selector(selector: str):
         return None
     try:
         soupsieve.compile(selector)
-    except soupsieve.SelectorSyntaxError as e:
+    except (soupsieve.SelectorSyntaxError, NotImplementedError) as e:  # the second: p::text
         raise ValueError('%s: %s' % (selector, str(e).splitlines()[0])) from e
     return selector
 
@@ -111,7 +113,7 @@ def extract_page_text(html: str, selector: str = None) -> str:
             if node.name in BLOCK_TAGS:
                 out.append('\n')
                 stack.append(('\n', False))
-            elif node.name in ('td', 'th'):
+            elif node.name in SPACED_TAGS:
                 stack.append((' ', False))
             inside = in_pre or node.name == 'pre'
             stack.extend((child, inside) for child in reversed(node.contents))

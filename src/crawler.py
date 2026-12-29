@@ -96,8 +96,11 @@ def parse_sitemap_urls(root_url):
         is_index = soup.find('sitemapindex') is not None
         for loc in soup.find_all('loc'):
             u = loc.text.strip()
-            if not u or not utils.is_same_site(urlparse(u).netloc, root_netloc):
-                continue
+            try:
+                if not u or not utils.is_same_site(urlparse(u).netloc, root_netloc):
+                    continue
+            except ValueError:
+                continue  # not a URL; it used to end the whole crawl
             if is_index:
                 queue.append(u)
             elif u not in found:
@@ -115,8 +118,11 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
         if href.startswith('mailto:') or href.startswith('tel:'):
             continue
         # Without the #part: twenty links into one page are one page.
-        full = urldefrag(urljoin(base_url, href)).url
-        p = urlparse(full)
+        try:
+            full = urldefrag(urljoin(base_url, href)).url
+            p = urlparse(full)
+        except ValueError:
+            continue  # "http://[x": one broken link used to lose all the others
         if not utils.is_same_site(p.netloc, root_netloc):
             continue
         # very basic deny rules

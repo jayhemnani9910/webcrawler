@@ -48,3 +48,11 @@ def test_sitemap_caps(monkeypatch):
     urls = crawler.parse_sitemap_urls(root)
     assert len(urls) == crawler.MAX_SITEMAP_URLS
     assert len(fetched) <= crawler.MAX_SITEMAPS
+
+
+def test_one_broken_url_does_not_lose_the_others(monkeypatch):
+    _serve(monkeypatch, {'https://ex.com/sitemap.xml':
+                         '<urlset><url><loc>http://[bad</loc></url><url><loc>https://ex.com/a</loc></url></urlset>'})
+    assert crawler.parse_sitemap_urls('https://ex.com') == ['https://ex.com/a']
+    html = '<a href="http://[bad">x</a><a href="/ok">y</a>'
+    assert crawler.extract_internal_links(html, 'https://ex.com', 'ex.com') == ['https://ex.com/ok']

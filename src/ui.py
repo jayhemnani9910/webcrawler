@@ -15,6 +15,12 @@ app = Flask(__name__)
 app.jinja_env.globals['site_name'] = db.site_name
 
 
+@app.errorhandler(OverflowError)
+def id_too_large(e):
+    # An id past SQLite's integer range cannot exist; it raised a 500.
+    return 'Not found', 404
+
+
 def _require_admin():
     """Gate the /admin/* routes behind a shared secret.
 

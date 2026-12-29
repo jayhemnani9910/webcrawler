@@ -1,3 +1,5 @@
+import pytest
+
 from src import utils
 
 
@@ -40,3 +42,14 @@ def test_selector_keeps_only_the_matched_parts():
     assert utils.extract_page_text(html, '.box').splitlines() == ['Price $4', 'per loaf', 'Open']
     assert utils.extract_page_text(html, '#n') == 'Menu'
     assert utils.extract_page_text(html, '#none') == ''
+
+
+def test_bad_selectors_raise_value_error():
+    for bad in ('div[', 'p::text', '..x'):
+        with pytest.raises(ValueError):
+            utils.check_selector(bad)
+    assert utils.check_selector('  ') is None
+
+
+def test_controls_are_not_glued_together():
+    assert utils.extract_page_text('<button>Buy</button><button>Sell</button>') == 'Buy Sell'
