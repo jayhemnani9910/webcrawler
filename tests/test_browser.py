@@ -287,3 +287,20 @@ def test_the_login_is_for_the_address_as_chrome_spells_it(monkeypatch):
         for url in ('http://u:p@Host.example:80/a', 'https://u:p@host.example:443/', 'http://u:p@münchen.example:8080/', 'http://host.example/'):
             b.get(url)
     assert [g and g['origin'] for g in given] == ['http://host.example', 'https://host.example', 'http://xn--mnchen-3ya.example:8080', None]
+
+
+@pytest.mark.parametrize('own, chrome, said', [
+    ("Executable doesn't exist at /x", "Chromium distribution 'chrome' is not found at /opt", 'no browser found'),
+    ('error while loading shared libraries: libnss3.so', "Chromium distribution 'chrome' is not found at /opt", 'does not start'),
+    ("Executable doesn't exist at /x", 'Target closed: no usable sandbox', 'does not start')])
+def test_a_browser_that_does_not_start_is_not_called_missing(caplog, own, chrome, said):
+    error = pytest.importorskip('playwright.sync_api').Error
+
+    class Chromium:
+        def launch(self, channel=None, args=None):
+            raise error(chrome if channel else own)
+    b = browser.Browser('test')
+    b._playwright = type('P', (), {'chromium': Chromium()})
+    with pytest.raises(browser.BrowserMissing, match=said):
+        b._launch()
+    assert [cause in caplog.text for cause in ('libnss3', 'no usable sandbox')] == ['libnss3' in own, 'sandbox' in chrome]

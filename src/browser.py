@@ -74,11 +74,18 @@ class Browser:
         chromium = self._playwright.chromium
         try:
             return chromium.launch(args=['--mute-audio'])
-        except Error:
+        except Error as own:
             try:
                 return chromium.launch(channel='chrome', args=['--mute-audio'])
-            except Error as e:
-                raise BrowserMissing('no browser found, run: playwright install chromium') from e
+            except Error as chrome:
+                if "Executable doesn't exist" not in str(own):
+                    why = own  # it is there and does not start: a bare server lacks libraries
+                elif 'is not found' not in str(chrome):
+                    why = chrome
+                else:
+                    raise BrowserMissing('no browser found, run: playwright install chromium') from own
+                logger.warning('The browser does not start: %s', why)
+                raise BrowserMissing('the browser does not start, the log says why; often helps: sudo playwright install-deps chromium') from why
 
     def __exit__(self, *exc):
         try:
