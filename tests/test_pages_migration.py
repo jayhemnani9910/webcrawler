@@ -86,3 +86,15 @@ def test_two_processes_starting_at_once(old_db):
     assert errors == []
     assert len(_rows('SELECT id FROM Pages')) == 2
     assert _rows('PRAGMA foreign_key_check') == []
+
+
+def test_a_subdomain_that_held_the_homepage_key_gives_it_back(old_db):
+    conn = sqlite3.connect(old_db)
+    conn.execute("DELETE FROM Pages WHERE id=9")
+    conn.execute("UPDATE Pages SET url='https://blog.a.example/', normalized_url='https://a.example/' WHERE id=7")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    assert _rows('SELECT id, normalized_url FROM Pages') == [(7, 'https://blog.a.example/')]
+    assert db.upsert_page(1, 'https://a.example', 'https://a.example/') != 7
+    assert len(_rows('SELECT id FROM PageVersions')) == 2

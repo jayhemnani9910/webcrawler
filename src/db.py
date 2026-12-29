@@ -3,6 +3,9 @@ import json
 import os
 from pathlib import Path
 from datetime import datetime, timezone
+from urllib.parse import urlparse
+
+from . import utils
 
 # .env.prod.example, install_service.sh and scripts/backup_db.sh all set or
 # honour WPS_DB_PATH, but this module used to hardcode the repo-root path and
@@ -273,6 +276,16 @@ def _make_pages_unique_per_site(conn):
                 FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
             )""")
             conn.execute('INSERT INTO Pages_new (%s) SELECT %s FROM Pages' % (cols, cols))
+            # Keys from when blog.example.com counted as example.com: that page held
+            # the homepage's key, so the homepage itself was never watched.
+            for page_id, url, key, root in conn.execute(
+                    'SELECT p.id, p.url, p.normalized_url, s.normalized_root FROM Pages p JOIN Sites s ON s.id=p.site_id').fetchall():
+                try:
+                    right = utils.normalize_url(url, urlparse(root).netloc)
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if right != key:
+                    conn.execute('UPDATE OR IGNORE Pages_new SET normalized_url=? WHERE id=?', (right, page_id))
             conn.execute('DROP TABLE Pages')
             conn.execute('ALTER TABLE Pages_new RENAME TO Pages')
         conn.commit()
