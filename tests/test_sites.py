@@ -1493,3 +1493,53 @@ def test_no_text_on_a_main_article_site_names_the_whole_page(web):
     conn.commit()
     conn.close()
     assert 'watch the whole page' in app.test_client().get('/site/1').get_data(as_text=True)
+
+
+def test_a_sitemap_with_an_undeclared_prefix_is_read():
+    page = '<url><loc>https://p.example/%s</loc><image:image><image:loc>https://p.example/i.png</image:loc></image:image></url>'
+    sitemap = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">%s</urlset>' % (page % 'a' + page % 'b')
+    declared = sitemap.replace('<urlset ', '<urlset xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" ')
+    for text in (sitemap, declared):
+        assert crawler.sitemap_locs(text.encode()) == [('url', 'https://p.example/a'), ('url', 'https://p.example/b')]
+
+
+def test_a_slow_webhook_gets_every_event(web, monkeypatch):
+    posts, needs = [], [15]
+
+    class Answer:
+        status_code = 200
+        close = staticmethod(lambda: None)
+
+    def post(url, json, timeout, stream):
+        posts.append(json['page_url'][-1])
+        if timeout[1] < needs[0]:
+            raise crawler.requests.ReadTimeout()
+        return Answer()
+    monkeypatch.setattr(crawler.requests, 'post', post)
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hooks.test/x')
+    for name in 'abc':
+        db.queue_webhook({'page_url': name})
+    needs[0] = 60
+    for _ in range(3):
+        crawler.send_queued_webhooks()
+    assert posts == ['a', 'b', 'c'] and len(db.queued_webhooks()) == 3  # the first does not block the others
+    needs[0] = 15
+    crawler.send_queued_webhooks()
+    assert posts[3:] == ['a', 'b', 'c'] and db.queued_webhooks() == []
+    crawler.notify_change({'page_url': 'd'})
+    crawler.notify_change({'page_url': 'e'})
+    assert posts[6:] == ['d'] and len(db.queued_webhooks()) == 2  # during a crawl only one is waited for
+    crawler.send_queued_webhooks()
+    assert posts[7:] == ['d', 'e'] and db.queued_webhooks() == []
+
+
+@pytest.mark.parametrize('last, code', [('COMMIT;', 0), ('ROLLBACK; -- due to errors', 1)])
+def test_a_broken_backup_is_not_called_complete(tmp_path, last, code):
+    command = tmp_path / 'sqlite3'
+    command.write_text('#!/bin/sh\necho "BEGIN TRANSACTION;"\necho "%s"\n' % last)
+    command.chmod(0o755)
+    (tmp_path / 'w.db').write_text('x')
+    env = {'PATH': '%s:%s' % (tmp_path, os.environ['PATH']), 'WPS_DB_PATH': str(tmp_path / 'w.db'), 'BACKUP_DIR': str(tmp_path / 'b')}
+    done = subprocess.run(['bash', 'scripts/backup_db.sh'], env=env, capture_output=True, text=True)
+    assert done.returncode == code and ('complete' in done.stdout) == (code == 0)
+    assert len(list((tmp_path / 'b').iterdir())) == 1 - code

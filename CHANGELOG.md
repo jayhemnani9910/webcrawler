@@ -69,7 +69,7 @@ There are no tagged releases yet.
 - `run` says which sites and pages could not be read; `add-site` says when the homepage does not answer, and no longer resets the crawl delay of a site you add again.
 - A picture whose `?v=` changed is not listed as a new image.
 - Running `install_service.sh` again keeps the settings in `/etc/default/website-watcher` and adds the ones an older version did not write.
-- `scripts/backup_db.sh` fails when there is no database, instead of backing up an empty one.
+- `scripts/backup_db.sh` fails when the database is missing, locked or damaged, instead of calling an empty or broken backup complete.
 - A page stuck in a script loop no longer hangs a crawl that uses the browser.
 - Pictures listed in a sitemap are not taken for pages.
 - `http://` and `https://` links to one page no longer store it twice.

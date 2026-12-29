@@ -483,9 +483,12 @@ def remove_site(site_id):
                 cur.execute('DELETE FROM WebhookQueue WHERE id=?', (row['id'],))
         conn.commit()
         try:
-            # Deleted text stays readable in the file until its space is used again.
             conn.execute("INSERT INTO PageVersionsFTS(PageVersionsFTS) VALUES('optimize')")
             conn.commit()
+        except sqlite3.OperationalError:
+            pass  # no FTS5
+        try:
+            # Deleted text stays readable in the file until its space is used again.
             conn.execute('VACUUM')
         except sqlite3.OperationalError as e:
             logger.warning('The site is removed, but its text may still be in the free space of the database: %s', e)

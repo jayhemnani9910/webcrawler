@@ -25,7 +25,7 @@ except Exception:
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, get as http_get, get_file, is_private, within
+from .http_client import FINAL_URL, TooSlow, get as http_get, get_file, is_private, within
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -89,7 +89,7 @@ def sitemap_locs(content):
     found = []
     for _, tag in etree.iterparse(io.BytesIO(content.strip()), events=('end',), recover=True, resolve_entities=False, no_network=True):
         parent = tag.getparent()
-        name, around = (etree.QName(t).localname if t is not None and isinstance(t.tag, str) else '' for t in (tag, parent))
+        name, around = (re.split('[}:]', t.tag)[-1] if t is not None and isinstance(t.tag, str) else '' for t in (tag, parent))
         if name == 'loc' and around in ('url', 'sitemap'):
             found.append((around, (tag.text or '').strip()))
         elif name in ('url', 'sitemap'):
@@ -216,17 +216,20 @@ logger = logging.getLogger(__name__)
 _webhook_down = False
 MAX_WEBHOOK_FAILURES = 5
 MAX_WEBHOOK_SECONDS = 30
+MAX_QUEUE_SECONDS = 300
+LATE = 'late'
 
 
-def _post_webhook(change):
+def _post_webhook(change, patience=10):
     """POST change as JSON to WPS_WEBHOOK_URL. True when it is done with, False
-    when it should be sent again, None when nothing can be sent right now."""
+    when it should be sent again, None when nothing can be sent right now, LATE when
+    it was sent but not answered within patience seconds."""
     url = os.environ['WPS_WEBHOOK_URL']
     # Only the host goes in the log: webhook URLs often carry a secret token.
     host = urlparse(url).hostname
     try:
         # Only the status counts. An answer that never ended held up the crawl.
-        r = within(MAX_WEBHOOK_SECONDS, lambda: requests.post(url, json=change, timeout=10, stream=True))
+        r = within(MAX_WEBHOOK_SECONDS, lambda: requests.post(url, json=change, timeout=(10, patience), stream=True))
         r.close()
         if getattr(r, 'history', None) and r.request.method != 'POST' and (
                 r.history[0].status_code == 301 or urlparse(r.url).path.rstrip('/') == urlparse(url).path.rstrip('/')):
@@ -244,6 +247,8 @@ def _post_webhook(change):
         return True if r.status_code in (400, 413, 422) else None if r.status_code == 429 else False
     except Exception as e:
         logger.warning('Webhook %s failed for %s: %s', host, change['page_url'], type(e).__name__)
+        if isinstance(e, (requests.ReadTimeout, TooSlow)):
+            return LATE
     return None
 
 
@@ -257,31 +262,35 @@ def notify_change(change):
     # between the two lost the event for good.
     queued = db.queued_webhook_id(change)
     done = None if _webhook_down else _post_webhook(change)
-    _webhook_down = done is None
-    if done and queued:
+    _webhook_down = done in (None, LATE)
+    if done is True and queued:
         db.drop_queued_webhook(queued)
-    elif not done and not queued:
+    elif done is not True and not queued:
         db.queue_webhook(change)
 
 
 def send_queued_webhooks():
-    """Deliver what the webhook missed, oldest first, until it does not
-    answer or fails MAX_WEBHOOK_FAILURES times in a row."""
+    """Deliver what the webhook missed, oldest first, until it does not answer, fails
+    MAX_WEBHOOK_FAILURES times in a row or has held up the crawl for MAX_QUEUE_SECONDS."""
     global _webhook_down
     _webhook_down = False
     if not os.environ.get('WPS_WEBHOOK_URL'):
         return
     failures = 0
+    start = time.monotonic()
     for row in db.queued_webhooks():
-        done = _post_webhook(json.loads(row['body']))
-        failures = 0 if done else failures + 1
-        if done is False:
+        if time.monotonic() - start > MAX_QUEUE_SECONDS:
+            break
+        # Nothing else waits for these: a hook that needs 15 s gets them.
+        done = _post_webhook(json.loads(row['body']), patience=MAX_WEBHOOK_SECONDS - 1)
+        failures = 0 if done is True else failures + 1
+        if done in (False, LATE):
             # Behind the others, or a few that are always refused would hold up the rest.
             db.move_queued_webhook_last(row['id'])
-        if done is None or failures >= MAX_WEBHOOK_FAILURES:
+        if done in (None, LATE) or failures >= MAX_WEBHOOK_FAILURES:
             _webhook_down = True
             break
-        if done:
+        if done is True:
             db.drop_queued_webhook(row['id'])
 
 
