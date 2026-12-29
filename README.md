@@ -111,6 +111,13 @@ A public site cannot send the crawler, or a page in its browser, into your own n
 
 `scripts/backup_db.sh` writes a gzipped SQL dump of the database to `backups/`. Keep a copy of the `keys/` folder too, in a safe place: without it `verify` fails for everything in a restored database.
 
+To restore, first put `keys/` back. `watcher.db` must not exist yet, and any command of the tool creates an empty one, so do this before running one:
+
+```bash
+gunzip -c backups/watcher.db.<time>.sql.gz | sqlite3 watcher.db
+python -m src.main verify
+```
+
 ## Tests
 
 ```bash
