@@ -50,12 +50,21 @@ The web UI has no login, so compose publishes it on 127.0.0.1 only.
 1. `add-site` reads `robots.txt`, `/sitemap.xml` and `/sitemap_index.xml` (following a sitemap index to its child sitemaps, up to 20 sitemaps and 500 pages), and up to 30 same-site links from the homepage. Links to `/login`, `/admin`, `/signup` and `/search` are skipped.
 2. Each crawl asks ArchiveBox (`archivebox add`) to snapshot the page and reads the HTML back from its index. If ArchiveBox isn't installed or has nothing, it fetches the page directly, sending back the `ETag` and `Last-Modified` the server gave last time.
 3. `robots.txt` is fetched again on every crawl. Pages it disallows are skipped, and page fetches wait out the `Crawl-delay` its rules give this crawler (1 second if none, at most an hour), or the delay set on the edit page if that is longer. One site gets at most 30 minutes per cycle; the next cycle goes on with the pages checked longest ago. Only one crawl runs at a time.
-4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. The text of the whole page, menus aside, is hashed with SHA-256; a site can be set to the main article only (readability-lxml) on its edit page. Pages with no text in the HTML, usually ones drawn by JavaScript, cannot be watched and say `no text`. Same hash as last time means no new version. Text that matches the site's ignore patterns (set on the edit page, one regular expression per line) does not count as a change.
+4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. The text of the whole page, menus aside, is hashed with SHA-256; a site can be set to the main article only (readability-lxml) on its edit page. Pages with no text in the HTML say `no text`; JavaScript usually draws those, see [Pages drawn by JavaScript](#pages-drawn-by-javascript). Same hash as last time means no new version. Text that matches the site's ignore patterns (set on the edit page, one regular expression per line) does not count as a change.
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
 6. Each version gets a signed record: the page URL, the time, the text's hash, and the hash of the previous version's record. It is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured. `verify` recomputes all of it and names every version that was edited, is not signed, or follows a removed one (`--allow-unsigned` accepts versions stored without a signature). It cannot tell when the newest versions of a page were deleted, and someone holding your key can re-sign anything.
 7. The record's hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file, which proves nothing to others, is written to `anchors/`.
 8. If `WPS_WEBHOOK_URL` is set, each change is POSTed there as JSON: `event` (`changed`, or `gone` once when a stored page answers 404 or 410), `site_id`, `page_url`, `old_version_id`, `new_version_id`, `archived_at`, `added`, `removed`, `new_image_urls`. A failing webhook is logged and never stops the crawl.
 9. Text goes into a SQLite FTS5 index. Search ranks with bm25 and returns highlighted snippets.
+
+## Pages drawn by JavaScript
+
+```bash
+pip install playwright && playwright install chromium
+python -m src.main add-site https://example.com/jobs --only-page --browser
+```
+
+With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. The Docker image does not include a browser.
 
 ## Web UI and API
 
@@ -97,6 +106,7 @@ src/
   main.py                  CLI and scheduler
   crawler.py               discovery, robots.txt, crawl loop, change detection
   archivebox_interface.py  calls the archivebox CLI and reads its index
+  browser.py               optional headless browser for JavaScript pages
   db.py                    SQLite schema and FTS5 search
   ui.py                    Flask web UI and API
   envelope.py              signed version records and the verify check

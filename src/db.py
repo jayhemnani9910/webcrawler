@@ -96,6 +96,11 @@ def init_db():
             cur.execute("ALTER TABLE Sites ADD COLUMN ignore_patterns TEXT")
         except sqlite3.OperationalError:
             pass  # another process added it first
+    if 'use_browser' not in cols:
+        try:
+            cur.execute("ALTER TABLE Sites ADD COLUMN use_browser INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # another process added it first
     if 'css_selector' not in cols:
         try:
             cur.execute("ALTER TABLE Sites ADD COLUMN css_selector TEXT")
@@ -280,7 +285,7 @@ def site_name(site):
     return site['normalized_root'] if site['discover'] else site['root_url']
 
 
-def add_site(root_url, normalized_root, user_agent=None, discover=True, css_selector=None):
+def add_site(root_url, normalized_root, user_agent=None, discover=True, css_selector=None, use_browser=False):
     conn = get_conn()
     try:
         cur = conn.cursor()
@@ -303,6 +308,8 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
             site_id = cur.lastrowid
         if user_agent:
             cur.execute("UPDATE Sites SET user_agent=? WHERE id=?", (user_agent, site_id))
+        if use_browser:
+            cur.execute("UPDATE Sites SET use_browser=1 WHERE id=?", (site_id,))
         if css_selector:
             cur.execute("UPDATE Sites SET css_selector=? WHERE id=?", (css_selector, site_id))
         conn.commit()

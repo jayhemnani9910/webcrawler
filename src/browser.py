@@ -1,0 +1,107 @@
+"""Load pages in a headless browser, for sites whose text is drawn by JavaScript.
+
+Optional: needs the playwright package and a Chromium (`pip install playwright &&
+playwright install chromium`), or an installed Google Chrome. Only sites with
+"load pages in a browser" turned on use it.
+"""
+import logging
+from urllib.parse import urlparse
+
+from .http_client import MAX_BODY_BYTES, is_private
+
+logger = logging.getLogger(__name__)
+
+PAGE_TIMEOUT_MS = 30_000
+# After the page has loaded, how long its scripts may keep fetching.
+SETTLE_TIMEOUT_MS = 5_000
+
+
+class BrowserMissing(Exception):
+    """playwright or a browser for it is not installed."""
+
+
+class Browser:
+    """Use as a context manager, from one thread. get() answers like http_client.get."""
+
+    def __init__(self, user_agent):
+        self.user_agent = user_agent
+        self._private = {}  # host -> bool, looked up once per crawl
+
+    def __enter__(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as e:
+            raise BrowserMissing('playwright is not installed') from e
+        self._playwright = sync_playwright().start()
+        try:
+            self._browser = self._launch()
+            self._context = self._browser.new_context(user_agent=self.user_agent, accept_downloads=False,
+                                                      service_workers='block')
+        except Exception:
+            self._playwright.stop()
+            raise
+        return self
+
+    def _launch(self):
+        from playwright.sync_api import Error
+        chromium = self._playwright.chromium
+        try:
+            return chromium.launch(args=['--mute-audio'])
+        except Error:
+            try:
+                return chromium.launch(channel='chrome', args=['--mute-audio'])
+            except Error as e:
+                raise BrowserMissing('no browser found, run: playwright install chromium') from e
+
+    def __exit__(self, *exc):
+        try:
+            self._browser.close()
+        finally:
+            self._playwright.stop()
+
+    def _is_private(self, url):
+        host = urlparse(url).hostname
+        if host not in self._private:
+            self._private[host] = is_private(url)
+        return self._private[host]
+
+    def get(self, url):
+        """(status, response headers, html once its scripts have run). Status 0
+        when the page did not load; the html is empty when it is not a web page."""
+        from playwright.sync_api import Error, TimeoutError
+        page = self._context.new_page()
+        statuses = []  # of the page itself, redirects included
+        page.on('response', lambda r: statuses.append(r.status)
+                if r.request.is_navigation_request() and r.frame == page.main_frame else None)
+        try:
+            if not self._is_private(url):
+                # As in http_client: a public site must not read our own network.
+                page.route('**/*', lambda route: route.abort()
+                           if urlparse(route.request.url).hostname and self._is_private(route.request.url)
+                           else route.continue_())
+            r = page.goto(url, wait_until='load', timeout=PAGE_TIMEOUT_MS)
+            if r is None:
+                return 0, {}, ''
+            try:
+                page.wait_for_load_state('networkidle', timeout=SETTLE_TIMEOUT_MS)
+            except TimeoutError:
+                pass  # a page that polls forever; take what is there
+            headers = r.headers
+            if 'html' not in headers.get('content-type', 'text/html').lower():
+                # Chromium wraps text and images in a page of its own.
+                return r.status, headers, r.text() if headers['content-type'].lower().startswith('text/plain') else ''
+            html = page.content()
+            if len(html) > MAX_BODY_BYTES:
+                logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)
+                return r.status, headers, ''
+            return r.status, headers, html
+        except Error as e:
+            if 'Download is starting' in str(e):
+                return 200, {'content-type': 'application/octet-stream'}, ''
+            if statuses and statuses[-1] >= 400:
+                # An error answer with an empty body makes goto fail.
+                return statuses[-1], {}, ''
+            logger.warning('Browser could not load %s: %s', url, str(e).splitlines()[0])
+            return 0, {}, ''
+        finally:
+            page.close()
