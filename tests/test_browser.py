@@ -276,3 +276,14 @@ def test_a_page_behind_a_login_loads_its_data(js_site):
         assert js_site.logins == {'127.0.0.1'}  # not to the host it redirected to
         assert b.get(js_site.root.replace('://', '://Bob:wrong@') + '/')[0] == 401
         assert b.get(js_site.root + '/')[0] == 401
+
+
+def test_the_login_is_for_the_address_as_chrome_spells_it(monkeypatch):
+    _needs_browser()
+    given = []
+    with browser.Browser('test') as b:
+        monkeypatch.setattr(b._browser, 'new_context', lambda **k: given.append(k['http_credentials']) or 1 / 0)
+        monkeypatch.setattr(b, '_restart', lambda: None)
+        for url in ('http://u:p@Host.example:80/a', 'https://u:p@host.example:443/', 'http://u:p@münchen.example:8080/', 'http://host.example/'):
+            b.get(url)
+    assert [g and g['origin'] for g in given] == ['http://host.example', 'https://host.example', 'http://xn--mnchen-3ya.example:8080', None]

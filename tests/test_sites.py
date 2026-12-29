@@ -1864,3 +1864,22 @@ def test_a_forum_from_an_old_database_is_read_once_per_page(web):
     for _ in range(2):
         sw.run_cycle()
     assert len(_all('SELECT 1 FROM Changes')) == 1
+
+
+def test_a_small_session_number_is_no_session_id():
+    talks = {utils.normalize_url('https://c.example/talk?session_id=%d' % n, 'c.example') for n in (1, 2, 3)}
+    assert len(talks) == 3
+    assert utils.normalize_url('https://c.example/a?session_id=' + 32 * 'a', 'c.example') == 'https://c.example/a'
+
+
+def test_of_two_addresses_the_one_without_a_session_id_is_read(web):
+    root = 'https://shop.example'
+    web[root], web[root + '/item?id=1'] = (200, _html('Home')), (200, _html('New'))
+    sw = crawler.SiteWatcher()
+    site_id = sw.add_site(root)
+    for url in (root + '/item?id=1&PHPSESSID=abc', root + '/item?id=1'):
+        page_id = db.upsert_page(site_id, url, url)
+        with db.writing() as conn:
+            db._insert_version(conn.cursor(), site_id, page_id, '2026-12-01T00:00:00', 'Old', utils.hash_text('Old'), [])
+    sw.run_cycle()
+    assert _all('SELECT added_text FROM Changes') == [('New',)]

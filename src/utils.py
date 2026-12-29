@@ -9,7 +9,7 @@ import soupsieve
 from bs4 import BeautifulSoup, NavigableString, Tag
 from readability import Document
 
-TRACKING_PARAMS = re.compile(r'^(utm_|fbclid$|gclid$|phpsessid$|jsessionid$|session_?id$)', re.I)
+TRACKING_PARAMS = re.compile(r'^(utm_|fbclid$|gclid$|phpsessid$|jsessionid$)', re.I)
 
 def clean_site_url(url: str) -> str:
     """A typed address as a full http(s) URL without its #part. "example.com"
@@ -52,7 +52,8 @@ def normalize_url(url: str, root_netloc: str) -> str:
     # drop tracking params
     # surrogateescape keeps bytes that are no UTF-8: ?tag=%EA and ?tag=%E8 are two pages.
     qs = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True, errors='surrogateescape') if not TRACKING_PARAMS.match(k)
-          and not (k.lower() == 'sid' and re.fullmatch('[0-9a-f]{32}', v))]  # phpBB: new on every visit
+          # phpBB: new on every visit. But /talk?session_id=3 is a page of a conference.
+          and not (k.lower() in ('sid', 'sessionid', 'session_id') and re.fullmatch('[0-9a-f]{32}', v))]
     query = urlencode(qs, errors='surrogateescape')
     # enforce same domain, treating the scheme's default port as equivalent to no port
     default_port = {'http': ':80', 'https': ':443'}.get(scheme)

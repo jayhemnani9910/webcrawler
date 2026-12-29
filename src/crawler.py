@@ -876,7 +876,8 @@ class SiteWatcher:
         and https://, or, in a phpBB forum, once for every session id. All were read, and
         every change was reported as many times."""
         def rank(row):
-            return bool(db.latest_page_version(row['id'])), row['url'].partition(':')[0] == urlparse(root).scheme, -row['id']
+            # The short address, without a session id: the site may refuse an old one.
+            return bool(db.latest_page_version(row['id'])), row['url'].partition(':')[0] == urlparse(root).scheme, -len(row['url']), -row['id']
         best, twins = {}, set()
         for row in rows:
             try:
