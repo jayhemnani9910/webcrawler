@@ -23,7 +23,7 @@ except Exception:
 from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
-from .http_client import FINAL_URL, get as http_get, get_file, is_private, misread, within
+from .http_client import FINAL_URL, get as http_get, get_file, is_private, within
 from . import browser, crypto_asym, envelope, robots
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
@@ -159,6 +159,9 @@ def homepage_links(root, resp_headers, html):
     return extract_internal_links(html, base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root, root_netloc, limit=30)
 
 
+ACTION_LINK = re.compile(r'(^|&)(add-to-cart|add_to_wishlist|remove_item|_wpnonce|replytocom)=', re.I)
+
+
 def extract_internal_links(html, base_url, root_netloc, limit=50):
     soup = BeautifulSoup(html, 'lxml')
     base_url = utils.link_base(soup, base_url)
@@ -175,8 +178,11 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
             continue  # "http://[x": one broken link used to lose all the others
         if not utils.is_site_url(full, root_netloc):
             continue
-        # very basic deny rules
-        if any(x in p.path.lower() for x in ['/login', '/admin', '/signup', '/search']):
+        # very basic deny rules. Whole names: /administration is a page like any other.
+        if re.search(r'/(login|admin|signup|search)([./]|$)', p.path, re.I):
+            continue
+        # "Add to cart" and the like: no pages, and in a browser they did fill the cart.
+        if 'nofollow' in (a.get('rel') or []) or ACTION_LINK.search(p.query):
             continue
         # drop long query strings
         if len(p.query) > 200:
@@ -623,6 +629,10 @@ class SiteWatcher:
                 counts['unreadable'] += 1
                 db.set_page_status(page_id, 'no text in the watched part' if site_row['css_selector'] else 'no text')
                 continue
+            if self._sent_home(row, last_ver, final_url, text):
+                counts['unreadable'] += 1
+                self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
+                continue
             now = self._settings_now(site_row, row)
             if not now:
                 break
@@ -648,10 +658,10 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
-            if last_ver and not last_ver['read_as'] and not from_archive and not html.isascii() and 'charset' not in content_type:
-                # Stored by an older version, which misread such pages. Only what is
+            if last_ver and not last_ver['read_as'] and not text.isascii():
+                # Stored by an older version, which misread some letters. Only what is
                 # different beyond that is a change.
-                before = utils.read_right(last_ver['content_text'], self._text_of(site_row, misread(html), plain), text)
+                before = utils.read_right(last_ver['content_text'], text)
                 old_seen = utils.drop_ignored(before, ignore)
                 reread = reread or old_seen == new_seen
             # Sign the page, time and previous version together with the text's hash.
@@ -677,6 +687,10 @@ class SiteWatcher:
                     old_images = []
                 known = {utils.image_name(i) for i in old_images}
                 new_images = [i for i in images if utils.image_name(i) not in known]
+                if not last_ver['read_as']:
+                    # The older version did not know about images that load later.
+                    seen = utils.extract_image_urls(html, final_url, lazy=False)
+                    new_images = [i for i in new_images if i in seen]
                 change = (last_ver['id'], added, removed, new_images)
                 event = {'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                          'new_version_id': None, 'archived_at': archived_at,
@@ -809,13 +823,21 @@ class SiteWatcher:
         netloc = urlparse(site_row['normalized_root']).netloc
         if utils.same_address(final_url, url, netloc):
             return False  # older databases can hold the http:// and https:// of a page as two
-        target = urlparse(final_url)
-        if last_ver and target.path in ('', '/') and not target.query and urlparse(url).path not in ('', '/'):
-            return True  # a product no longer sold, say, sent on to a homepage, here or on another domain
         other = db.find_page(site_row['id'], utils.normalize_url(final_url, netloc))
         # Whatever that page's status says, it answered just now. Only one that may not
         # be read is no use as the place to watch this text.
         return bool(other and other['id'] != page_row['id'] and other['status'] != 'blocked by robots.txt')
+
+    @staticmethod
+    def _sent_home(row, last_ver, final_url, text):
+        """True when a page now redirects to a homepage, here or on another domain, that
+        is not the page itself in a new place: a product no longer sold, say."""
+        target = urlparse(final_url)
+        if not last_ver or last_ver['read_from'] != '' or target.path not in ('', '/') or target.query or (
+                urlparse(row['url']).path in ('', '/')):
+            return False
+        old, new = set(last_ver['content_text'].splitlines()), set(text.splitlines())
+        return len(old & new) < 0.8 * len(old)
 
     @staticmethod
     def _text_of(site_row, html, plain):

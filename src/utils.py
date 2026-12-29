@@ -51,7 +51,8 @@ def normalize_url(url: str, root_netloc: str) -> str:
     path = re.sub('%[0-9a-fA-F]{2}', lambda m: m[0].upper(), quote(p.path, safe=string.punctuation)) or '/'
     # drop tracking params
     # surrogateescape keeps bytes that are no UTF-8: ?tag=%EA and ?tag=%E8 are two pages.
-    qs = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True, errors='surrogateescape') if not TRACKING_PARAMS.match(k)]
+    qs = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True, errors='surrogateescape') if not TRACKING_PARAMS.match(k)
+          and not (k.lower() == 'sid' and re.fullmatch('[0-9a-f]{32}', v))]  # phpBB: new on every visit
     query = urlencode(qs, errors='surrogateescape')
     # enforce same domain, treating the scheme's default port as equivalent to no port
     default_port = {'http': ':80', 'https': ':443'}.get(scheme)
@@ -97,7 +98,7 @@ BLOCK_TAGS = {'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd'
 SPACED_TAGS = {'td', 'th', 'button', 'label', 'select', 'textarea'}
 UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
 
-HIDDEN = object()
+HIDDEN, END = object(), object()
 
 
 def _is_hidden(tag):
@@ -138,6 +139,7 @@ def extract_page_text(html: str, selector: str = None, mark_hidden: bool = True)
     soup = BeautifulSoup(html, 'lxml')
     out = []
     hidden_from = None  # where in out the hidden text being read starts
+    ended = False  # an inline tag has just ended
     # A stack, not recursion: broken pages nest deeper than Python allows. Strings
     # on it are separators to write once the tag before them is done, None ends
     # hidden text.
@@ -172,17 +174,26 @@ def extract_page_text(html: str, selector: str = None, mark_hidden: bool = True)
         elif type(node) is NavigableString:
             # Line breaks in the source are only spaces on screen, except in <pre>.
             out.append(node if in_pre else re.sub(r'\s+', ' ', node))
+            ended = False
+        elif node is END:
+            ended = True
         elif type(node) is str:
             out.append(node)
         elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS:
             if mark_hidden and hidden_from is None and _is_hidden(node):
                 hidden_from = len(out)
                 stack.append((None, False))
+            if ended and not in_pre:
+                # <span>Oak table</span><span>In stock</span>: apart on screen, by its styles.
+                out.append(' ')
+            ended = False
             if node.name in BLOCK_TAGS:
                 out.append('\n')
                 stack.append(('\n', False))
             elif node.name in SPACED_TAGS:
                 stack.append((' ', False))
+            elif node.contents:
+                stack.append((END, False))
             inside = in_pre or node.name == 'pre'
             stack.extend((child, inside) for child in reversed(node.contents))
     lines = (' '.join(line.split()) for line in ''.join(out).splitlines())
@@ -205,24 +216,34 @@ def compile_ignore_patterns(patterns: str) -> list:
     return compiled
 
 
-def read_right(old: str, misread: str, text: str) -> str:
-    """old, a stored text with misread letters, as it should have been. misread is
-    text, what the page says now, with the letters misread in the same way."""
-    if old == misread:
-        return text
-    wrong, right = misread.splitlines(), text.splitlines()
-    known = dict(zip(wrong, right)) if len(wrong) == len(right) else {}
-    lines = []
+def _plain_letters(line):
+    return ''.join(c for c in line if c.isascii() and not c.isspace())
+
+
+def read_right(old: str, new: str) -> str:
+    """old, a text stored by a version that misread some letters ("Â£5" for "£5"),
+    with them put right. Any wrong guess left the plain letters alone, so a line of
+    new with the same ones is that line."""
+    lines = set(new.splitlines())
+    known = {}
+    for line in lines:
+        plain = _plain_letters(line)
+        # Not in Russian or Japanese: there only the digits would be compared.
+        if not line.isascii() and 2 * len(plain) >= len(''.join(line.split())):
+            known[plain] = line
+    out = []
     for line in old.splitlines():
-        if line not in known:
-            for charset in ('cp1252', 'latin-1', 'cp1254'):
+        if not line.isascii() and line not in lines:
+            right = known.get(_plain_letters(line))
+            for charset in () if right else ('cp1252', 'latin-1', 'cp1254', 'mac_roman'):
                 try:
-                    known[line] = line.encode(charset).decode('utf-8')
+                    right = line.encode(charset).decode('utf-8')
                     break
                 except UnicodeError:
                     pass
-        lines.append(known.get(line, line))
-    return '\n'.join(lines)
+            line = right or line
+        out.append(line)
+    return '\n'.join(out)
 
 
 def drop_ignored(text: str, compiled: list) -> str:
@@ -273,14 +294,21 @@ MAX_URL = 4000
 MAX_IMAGES = 2000
 
 
-def extract_image_urls(html: str, base_url: str) -> list:
+def extract_image_urls(html: str, base_url: str, lazy: bool = True) -> list:
+    """The addresses of a page's images. With lazy also of those a script loads later,
+    which have a placeholder or nothing in src."""
     soup = BeautifulSoup(html, 'lxml')
     base_url = link_base(soup, base_url)
     imgs = {}  # a dict for its order, without doubles
     for img in soup.find_all('img'):
         if len(imgs) >= MAX_IMAGES:
             break
-        src = img.get('src')
+        src = img.get('src') or ''
+        if lazy and (not src or src.startswith('data:')):
+            srcset = (img.get('data-srcset') or img.get('srcset') or '').split()
+            src = img.get('data-src') or img.get('data-lazy-src') or img.get('data-original') or (srcset[0].rstrip(',') if srcset else '')
+            if src.startswith('data:'):
+                src = ''
         if not src:
             continue
         try:
@@ -366,6 +394,9 @@ def compute_diff(old_text: str, new_text: str) -> (str, str):
         # difflib took a minute on a price list of 8,000 rows. Comparing counts of
         # each line gives the same answer, except that a moved line is not shown.
         gone, came = gone - came, came - gone
+        if not gone and not came:
+            # Only the order is new: the first line that is another one says where.
+            return next(((new, old) for old, new in zip(old_lines, new_lines) if old != new), ('', ''))
         return '\n'.join(_take(new_lines, came)), '\n'.join(_take(old_lines, gone))
     added = []
     removed = []

@@ -569,7 +569,7 @@ def test_a_redirect_to_the_same_page_or_an_unwatched_one_is_followed(web):
     web['https://slash.example/a'] = (200, _html('Page a'), 'https://www.slash.example/a/')
     web['https://slash.example/latest'] = (200, _html('Version 4'), 'https://slash.example/v4')
     _sites_crawl('https://slash.example')
-    assert {t for t, in _all('SELECT content_text FROM PageVersions')} == {'Home\nal', 'Page a', 'Version 4'}
+    assert {t for t, in _all('SELECT content_text FROM PageVersions')} == {'Home\na l', 'Page a', 'Version 4'}
 
 
 def test_a_new_selector_or_text_mode_is_not_reported_as_a_change(web, monkeypatch, capsys):
@@ -1389,3 +1389,59 @@ def test_a_read_only_database_is_no_good_crawl(web, monkeypatch):
     monkeypatch.setattr(db, 'get_conn', read_only)
     with pytest.raises(sqlite3.OperationalError, match='readonly'):
         sw.run_cycle()
+
+
+def test_links_that_are_no_pages_are_left_out():
+    root = 'https://l.example'
+    hrefs = ['/administration/budget', '/blog/search-tips', '/admin/', '/login.php', '/search?q=x', '/?add-to-cart=1', '/a']
+    html = ''.join('<a href="%s">x</a>' % h for h in hrefs) + '<a rel="nofollow ugc" href="/b">b</a>'
+    assert set(crawler.extract_internal_links(html, root, 'l.example')) == {root + p for p in ('/administration/budget', '/blog/search-tips', '/a')}
+    sids = {utils.normalize_url(root + '/viewforum.php?f=1&sid=' + c * 32, 'l.example') for c in 'ab'}
+    assert sids == {root + '/viewforum.php?f=1'} and 'sid=12' in utils.normalize_url(root + '/story?sid=12', 'l.example')
+
+
+def test_neighbouring_tags_are_two_words():
+    def text(html):
+        return utils.extract_page_text(html)
+    assert text('<div><span>Oak table</span><span>In stock</span></div>') == 'Oak table In stock'
+    assert text('<p><a><span>$29.00</span></a><a>Add to cart</a></p>') == '$29.00 Add to cart'
+    assert text('<p><b>W</b>alnut, 5<sup>th</sup></p>') == 'Walnut, 5th'
+    assert text('<pre><i>a</i><i>(</i></pre>') == 'a('
+
+
+def test_images_that_load_later():
+    html = '<img src="data:image/svg+xml,x" data-src="/a.jpg"><img data-srcset="/b.jpg 1x, /c.jpg 2x"><img src="/d.jpg"><img src="data:x">'
+    assert utils.extract_image_urls(html, 'http://i.example/') == ['http://i.example/%s.jpg' % c for c in 'abd']
+
+
+def test_a_long_list_in_a_new_order_shows_where():
+    rows = ['row %d' % i for i in range(2500)]
+    assert utils.compute_diff('\n'.join(rows), '\n'.join(rows[::-1])) == ('row 2499', 'row 0')
+
+
+def test_text_misread_in_any_way_is_put_right():
+    new = 'Café open\n“it’s” fine\n£5\nПривет мир'
+    for old in ('Caf√© open\n\x93it\x92s\x94 fine\nÂ£5\nПривет мир', 'CafÃ© open\nâ€œitâ€™sâ€\x9d fine\nВЈ5\nПривет мир'):
+        assert utils.read_right(old, new) == new
+    assert utils.read_right('Привет, 5\nÂ£4', 'Пока, 5\n£5') == 'Привет, 5\n£4'  # true edits stay
+
+
+def test_a_page_that_moved_to_a_homepage_of_its_own_is_followed(web, monkeypatch):
+    url, final = 'https://many.example/product', ['https://many.example/product']
+    monkeypatch.setattr(crawler, 'http_get', lambda *a, **k: (
+        200, {'content-type': 'text/html', 'x-final-url': final[0]}, _html('One') + '<p>Two</p><p>Three $%d</p>' % price[0]))
+    price = [3]
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    final[0] = 'https://product.example/'
+    sw.run_cycle()
+    price[0] = 4
+    sw.run_cycle()
+    assert len(_all('SELECT * FROM Changes')) == 1
+
+
+def test_a_bare_www_name_replaces_one_that_never_answered(web):
+    sw = crawler.SiteWatcher()
+    assert sw.add_site('w3.example') == sw.add_site('www.w3.example')
+    assert _all('SELECT normalized_root FROM Sites') == [('https://www.w3.example',)]
