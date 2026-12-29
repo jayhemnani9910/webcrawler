@@ -1,24 +1,35 @@
+# The web UI and the crawler are two containers sharing one data volume.
+x-watcher: &watcher
+  build: .
+  image: webcrawler-watcher
+  volumes:
+    # This used to bind-mount ./watcher.db read-write, handing the container
+    # write access to the only copy of the real data. watcher.db is gitignored
+    # and untracked, so git could not restore it. Now that src/db.py reads
+    # WPS_DB_PATH (F071), the container gets its own named volume instead and
+    # never touches the host database. docker-compose.prod.yml already did this.
+    - watcher_db:/var/lib/website-watcher
+  environment:
+    # FLASK_ENV was removed in Flask 2.3 and is read by nothing here.
+    WPS_DB_PATH: /var/lib/website-watcher/watcher.db
+    # On the volume, not a bind mount: Docker creates a missing ./logs owned
+    # by root, and the unprivileged user then cannot write to it.
+    WPS_LOG_DIR: /var/lib/website-watcher/logs
+    # Left in /app, the signing key was lost with every new container.
+    WPS_KEYS_DIR: /var/lib/website-watcher/keys
+    WPS_ANCHOR_DIR: /var/lib/website-watcher/anchors
+    WPS_WEBHOOK_URL: ${WPS_WEBHOOK_URL:-}
+
 services:
   watcher:
-    build: .
-    volumes:
-      # This used to bind-mount ./watcher.db read-write, handing the container
-      # write access to the only copy of the real data. watcher.db is gitignored
-      # and untracked, so git could not restore it. Now that src/db.py reads
-      # WPS_DB_PATH (F071), the container gets its own named volume instead and
-      # never touches the host database. docker-compose.prod.yml already did this.
-      - watcher_db:/var/lib/website-watcher
-    environment:
-      # FLASK_ENV was removed in Flask 2.3 and is read by nothing here.
-      - WPS_DB_PATH=/var/lib/website-watcher/watcher.db
-      # On the volume, not a bind mount: Docker creates a missing ./logs owned
-      # by root, and the unprivileged user then cannot write to it.
-      - WPS_LOG_DIR=/var/lib/website-watcher/logs
-      # Left in /app, the signing key was lost with every new container.
-      - WPS_KEYS_DIR=/var/lib/website-watcher/keys
-      - WPS_ANCHOR_DIR=/var/lib/website-watcher/anchors
+    <<: *watcher
     ports:
       - "1212:1212"
+  crawler:
+    <<: *watcher
+    command: ["python", "-m", "src.main", "run"]
+    init: true
+    restart: unless-stopped
   archivebox:
     image: archivebox/archivebox:latest
     # Note: configure volumes for persistent archive storage
