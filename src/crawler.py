@@ -110,8 +110,9 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
     for line in (robots_txt or '').splitlines():
         name, _, value = line.partition(' #')[0].partition(':')
         try:
-            if name.strip().lower() == 'sitemap' and utils.is_site_url(value.strip(), root_netloc):
-                queue.append(value.strip())
+            url = utils.without_usual_port(value.strip(), root_netloc)
+            if name.strip().lower() == 'sitemap' and utils.is_site_url(url, root_netloc):
+                queue.append(url)
         except ValueError:
             continue
     queue += [urljoin(root_url, c) for c in ('/sitemap.xml', '/sitemap_index.xml')]
@@ -136,7 +137,7 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
         is_index = any(parent == 'sitemap' for parent, _ in locs)
         for _, u in locs:
             try:
-                u = utils.without_usual_port(u or '')
+                u = utils.without_usual_port(u or '', root_netloc)
                 if not u or not utils.is_site_url(u, root_netloc):
                     continue
             except ValueError:
@@ -182,7 +183,7 @@ def homepage_links(root, resp_headers, html):
     """Links on a site's homepage. They start from where it redirected to, unless
     that is another domain: its links would all count as off-site."""
     root_netloc = urlparse(root).netloc
-    base = utils.without_usual_port(resp_headers.get(FINAL_URL) or root)
+    base = utils.without_usual_port(resp_headers.get(FINAL_URL) or root, root_netloc)
     return extract_internal_links(html, base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root, root_netloc, limit=30)
 
 
@@ -199,7 +200,7 @@ def extract_internal_links(html, base_url, root_netloc, limit=50):
             continue
         # Without the #part: twenty links into one page are one page.
         try:
-            full = utils.without_usual_port(urldefrag(urljoin(base_url, href)).url)
+            full = utils.without_usual_port(urldefrag(urljoin(base_url, href)).url, root_netloc)
             p = urlparse(full)
         except ValueError:
             continue  # "http://[x": one broken link used to lose all the others
@@ -363,7 +364,7 @@ class SiteWatcher:
         or user_agent not fit for a header."""
         user_agent = utils.check_user_agent(user_agent)
         css_selector = utils.check_selector(css_selector)
-        typed, url = url, utils.clean_site_url(url)
+        typed, url = url, utils.without_usual_port(utils.clean_site_url(url))
         root = utils.normalize_root(url)
         # What the person adding it should know; the command line prints these.
         self.notes = []

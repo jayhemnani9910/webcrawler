@@ -43,11 +43,14 @@ def ascii_host(netloc: str) -> str:
         return login + at + netloc
 
 
-def without_usual_port(url: str) -> str:
-    """https://host:443/a, as some sites behind a proxy write their links, is https://host/a."""
+def without_usual_port(url: str, root_netloc: str = '') -> str:
+    """https://host:443/a, as some sites behind a proxy write their links, is
+    https://host/a. Not on a site that is stored with that port itself."""
     p = urlparse(url)
     port = {'http': ':80', 'https': ':443'}.get(p.scheme)
-    return p._replace(netloc=p.netloc.removesuffix(port)).geturl() if port and p.netloc.endswith(port) else url
+    if not port or not p.netloc.endswith(port) or root_netloc.endswith(port):
+        return url
+    return p._replace(netloc=p.netloc.removesuffix(port)).geturl()
 
 
 def normalize_url(url: str, root_netloc: str) -> str:
@@ -387,9 +390,7 @@ def is_same_site(netloc: str, root_netloc: str) -> bool:
     """
     netloc = ascii_host(netloc or '').rpartition('@')[2]
     root_netloc = ascii_host(root_netloc or '').rpartition('@')[2].removeprefix('www.')
-    # A site typed as https://host:443 has links without the port.
-    roots = {root_netloc, root_netloc.removesuffix(':443').removesuffix(':80')}
-    return any(netloc == root or netloc.endswith('.' + root) for root in roots)
+    return netloc == root_netloc or netloc.endswith('.' + root_netloc)
 
 
 def is_site_url(url: str, root_netloc: str) -> bool:

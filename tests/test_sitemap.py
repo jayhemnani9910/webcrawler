@@ -111,3 +111,8 @@ def test_a_subdomain_inside_this_network_is_not_read(monkeypatch):
     assert not any('//in.' in url for url in fetched)
     assert crawler.leads_inside('https://t.example', 'https://in.t.example/')
     assert not crawler.leads_inside('https://home.example', 'https://in.home.example/')  # a private site may
+
+
+def test_robots_txt_may_name_the_sitemap_with_the_usual_port(monkeypatch):
+    _serve(monkeypatch, {'https://proxy.example/pages.xml': '<urlset %s><url><loc>https://proxy.example:443/a</loc></url></urlset>' % NS})
+    assert crawler.parse_sitemap_urls('https://proxy.example', 'Sitemap: https://proxy.example:443/pages.xml') == ['https://proxy.example/a']

@@ -2038,16 +2038,23 @@ def test_a_link_with_spaces_around_it_is_the_page_it_names(web):
     assert {url for url, in _all('SELECT url FROM Pages')} == {root, root + '/about', root + '/team'}
 
 
-@pytest.mark.parametrize('typed, link, watched', [
+@pytest.mark.parametrize('typed, link, page', [
     ('https://proxy.example', 'https://proxy.example:443/a', 'https://proxy.example/a'),
     ('https://proxy.example:443', 'https://proxy.example/a', 'https://proxy.example/a'),
-    ('http://proxy.example', 'http://proxy.example:80/a', 'http://proxy.example/a'),
+    ('http://proxy.example:80', 'http://proxy.example:80/a', 'http://proxy.example/a'),
+    ('https://u:p@proxy.example:443', 'https://proxy.example/a', 'https://u:p@proxy.example/a'),
     ('https://u:p@proxy.example', 'http://proxy.example:80/a', 'https://u:p@proxy.example/a'),
     ('https://proxy.example', 'http://proxy.example:443/a', None)])  # nothing answers there
-def test_links_may_name_the_usual_port(web, typed, link, watched):
-    web[typed] = (200, _html('Home') + '<a href="%s">a</a>' % link)
+def test_links_may_name_the_usual_port(web, typed, link, page):
+    home = typed.removesuffix(':443').removesuffix(':80')
+    web[home] = (200, _html('Home') + '<a href="%s">a</a>' % link)
+    if page:
+        web[page] = (200, _html('A'))
     crawler.SiteWatcher().add_site(typed)
-    if watched:
-        web[watched] = (200, _html('A'))
     crawler.SiteWatcher().run_cycle()
-    assert dict(_all('SELECT url, status FROM Pages')) == {url: 'archived' for url in (typed, watched) if url}
+    assert dict(_all('SELECT url, status FROM Pages')) == {url: 'archived' for url in (home, page) if url}
+
+
+def test_a_site_stored_with_its_port_keeps_it():
+    html = '<a href="/a">a</a><a href="https://old.example:443/b">b</a>'
+    assert set(crawler.homepage_links('https://old.example:443', {}, html)) == {'https://old.example:443/a', 'https://old.example:443/b'}
