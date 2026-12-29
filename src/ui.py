@@ -85,14 +85,14 @@ INDEX_TMPL = _page('Watched sites', '''
 {% if not sites %}<p>No sites yet. Add one from the command line: <code>python -m src.main add-site https://example.com</code></p>{% endif %}
 <ul>
 {% for s in sites %}
-  <li><a href="/site/{{s.id}}">{{site_name(s)}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled or 'never'}} — status: {{s.status or 'ok'}}{{'' if s.active else ' (turned off)'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
+  <li><a href="/site/{{s.id}}">{{site_name(s)}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled ~ ' UTC' if s.last_crawled else 'never'}} — status: {{s.status or 'ok'}}{{'' if s.active else ' (turned off)'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
 {% endfor %}
 </ul>
 ''')
 
 SITE_TMPL = _page('Site', '''
 <h1>Site {{site_name(site)}}</h1>
-<p>Last crawled: {{site.last_crawled or 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
+<p>Last crawled: {{site.last_crawled ~ ' UTC' if site.last_crawled else 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
 {% if not site.use_browser and pages|selectattr('status', 'equalto', 'no text')|list %}
 <p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.{% if not site.whole_page %} Or they have no main article: watch the whole page then.{% endif %}</p>
 {% endif %}
@@ -219,7 +219,8 @@ def site_edit(site_id):
     sender = request.headers.get('Origin') or request.headers.get('Referer')
     if sender and sender.partition('://')[2].partition('/')[0] != request.host:
       conn.close()
-      abort(403)
+      abort(403, 'This form came from another address than the one this server is asked for. Behind a reverse proxy, '
+                 'have it pass the Host header on (nginx: proxy_set_header Host $http_host;).')
     active = 1 if request.form.get('active') == 'on' else 0
     try:
       user_agent = utils.check_user_agent(request.form.get('user_agent'))

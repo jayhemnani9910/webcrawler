@@ -1903,3 +1903,20 @@ def test_changes_says_when_there_are_more(web, monkeypatch, capsys):
     _cli(monkeypatch, 'changes', '--limit', '5')
     out, err = capsys.readouterr()
     assert out.count('UTC  ') == 5 and 'more' not in err
+
+
+def test_last_crawl_is_said_to_be_utc(web, monkeypatch, capsys):
+    from src.ui import app
+    web['https://utc.example'] = (200, _html('Text'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://utc.example')
+    _cli(monkeypatch, 'status')
+    assert 'last_crawled=never' in capsys.readouterr().out and b'crawled: never' in app.test_client().get('/').data
+    sw.run_cycle()
+    when = _all('SELECT last_crawled FROM Sites')[0][0] + ' UTC'
+    _cli(monkeypatch, 'status')
+    assert when in capsys.readouterr().out
+    for page in ('/', '/site/1'):
+        assert when.encode() in app.test_client().get(page).data
+    behind_a_proxy = app.test_client().post('/site/1/edit', headers={'Origin': 'https://watch.example'}, data={})
+    assert behind_a_proxy.status_code == 403 and b'proxy_set_header Host' in behind_a_proxy.data

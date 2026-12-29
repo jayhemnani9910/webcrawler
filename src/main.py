@@ -159,7 +159,7 @@ def main():
         sites = cur.execute('SELECT * FROM Sites').fetchall()
         for s in sites:
             pages = cur.execute('SELECT COUNT(*) FROM Pages WHERE site_id=?', (s['id'],)).fetchone()[0]
-            last = s['last_crawled'] or 'never'
+            last = f"{s['last_crawled']} UTC" if s['last_crawled'] else 'never'
             off = '' if s['active'] else ' — turned off'
             print(f"{s['id']}: {db.site_name(s)} — pages={pages} — last_crawled={last} — status={s['status']}{off}")
             for line in unread_pages(cur, s['id']):

@@ -80,6 +80,7 @@ With `--browser`, or "Load pages with: a headless browser" on the edit page, a s
 - Images that load later (`data-src`) are not listed as new images.
 - A page that redirects to a watched page of the site or to a login counts as gone. One that redirects anywhere else is followed: its change shows the text found there.
 - That a site moved. Its known pages are followed to a new domain, but new pages there are not found: add the new address. If `http://` stops answering without a redirect to `https://`, the site has to be removed and added again.
+- The character set of a page that names none and is not UTF-8. It is guessed, and on a short page an edit can change the guess: other lines then count as changed too.
 - That a link leads somewhere else on every visit. A wiki added whole (MediaWiki) has "Random page" and "Recent changes" in its menu, which are reported at every crawl: add its articles one by one with `--only-page`.
 - Clocks, counters, random boxes and, with `--browser`, popups that open after a while are changes like any other, until an ignore pattern or a CSS selector leaves them out. Patterns are not tried on lines over 2,000 characters.
 - That two addresses are one page (`/` and `/index.html`, `/x` and `/x/` with `--only-page`, or an old address that redirects to a page found only later). Each is watched, so a change is reported for both.

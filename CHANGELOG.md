@@ -78,7 +78,7 @@ There are no tagged releases yet.
 - A page that never stops sending, or a price list of thousands of rows, no longer holds up the crawl.
 - A webhook address that redirects no longer loses the change without a word.
 - A broken image address no longer stops the crawl of a whole site.
-- Pages that name their encoding only in a `<meta>` tag, or not at all, are read right; UTF-8 letters could turn into garbage and show up as a change.
+- Pages that name their encoding only in a `<meta>` tag, and UTF-8 pages that name none, are read right; UTF-8 letters could turn into garbage and show up as a change.
 - A site removed or edited while it is being crawled: its pages no longer end up in the next site, and new settings are used at once.
 - One webhook call that is refused no longer blocks the ones behind it.
 - Links on a homepage that redirects, or that has a `<base>`, lead to the right pages.
