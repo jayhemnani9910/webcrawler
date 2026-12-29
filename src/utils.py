@@ -98,11 +98,7 @@ BLOCK_TAGS = {'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd'
 SPACED_TAGS = {'td', 'th', 'button', 'label', 'select', 'textarea'}
 UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
 
-HIDDEN, END = object(), object()
-
-
-def _is_hidden(tag):
-    return tag.has_attr('hidden') or re.search(r'(^|;)\s*display\s*:\s*none', tag.get('style') or '', re.I) is not None
+END = object()
 
 
 def check_user_agent(user_agent: str):
@@ -126,23 +122,17 @@ def check_selector(selector: str):
     return selector
 
 
-def extract_page_text(html: str, selector: str = None, mark_hidden: bool = True) -> str:
+def extract_page_text(html: str, selector: str = None) -> str:
     """All the text of a page, menus aside, one line per block or table row.
     With a CSS selector, only the text inside the elements it matches.
-
-    Text the page hides is kept as "[hidden: ...]": a closed tab can hold the price,
-    and "Sold out" shown in place of "In stock" is a change too. Without mark_hidden
-    it is kept as if it were shown.
 
     extract_readable_text keeps only the main article and can drop a price table
     or an opening-hours box whole, so a change there was never noticed."""
     soup = BeautifulSoup(html, 'lxml')
     out = []
-    hidden_from = None  # where in out the hidden text being read starts
     ended = False  # an inline tag has just ended
     # A stack, not recursion: broken pages nest deeper than Python allows. Strings
-    # on it are separators to write once the tag before them is done, None ends
-    # hidden text.
+    # on it are separators to write once the tag before them is done.
     stack = [(soup, False)]
     if selector:
         matches = soup.select(selector)
@@ -153,25 +143,10 @@ def extract_page_text(html: str, selector: str = None, mark_hidden: bool = True)
             if not any(id(parent) in ids for parent in m.parents):
                 stack.append(('\n', False))
                 in_pre = m.name == 'pre' or m.find_parent('pre') is not None
-                hidden = mark_hidden and (_is_hidden(m) or any(_is_hidden(parent) for parent in m.parents))
-                if hidden:
-                    stack.append((None, False))
                 stack.extend((child, in_pre) for child in reversed(m.contents))
-                if hidden:
-                    stack.append((HIDDEN, False))
     while stack:
         node, in_pre = stack.pop()
-        if node is HIDDEN:
-            hidden_from = len(out)
-        elif node is None:
-            text = ''.join(out[hidden_from:])
-            # Line by line, so that an ignore pattern can match a line of it.
-            out[hidden_from:] = [re.sub(r'\S.*\S|\S', lambda m: '[hidden: %s]' % m[0], line) + '\n'
-                                 for line in text.splitlines()]
-            if out[hidden_from:] and not text.endswith('\n'):
-                out[-1] = out[-1][:-1]
-            hidden_from = None
-        elif type(node) is NavigableString:
+        if type(node) is NavigableString:
             # Line breaks in the source are only spaces on screen, except in <pre>.
             out.append(node if in_pre else re.sub(r'\s+', ' ', node))
             ended = False
@@ -180,9 +155,6 @@ def extract_page_text(html: str, selector: str = None, mark_hidden: bool = True)
         elif type(node) is str:
             out.append(node)
         elif isinstance(node, Tag) and node.name not in UNSEEN_TAGS:
-            if mark_hidden and hidden_from is None and _is_hidden(node):
-                hidden_from = len(out)
-                stack.append((None, False))
             if ended and not in_pre:
                 # <span>Oak table</span><span>In stock</span>: apart on screen, by its styles.
                 out.append(' ')
@@ -216,40 +188,11 @@ def compile_ignore_patterns(patterns: str) -> list:
     return compiled
 
 
-def _plain_letters(line):
-    return ''.join(c for c in line if c.isascii() and not c.isspace())
-
-
-# What a page was written in, and what an older version took it for.
-MISREAD = [(wrong, 'utf-8') for wrong in ('cp1252', 'latin-1', 'cp1254', 'mac_roman')] + [('latin-1', 'cp1252')]
-
-
-def read_right(old: str, new: str) -> str:
-    """old, a text stored by a version that misread some letters ("Â£5" for "£5"),
-    with them put right. Any wrong guess left the plain letters alone, so a line of
-    new with the same ones is that line."""
-    lines = dict.fromkeys(new.splitlines())
-    known = {}
-    for line in lines:
-        plain = _plain_letters(line)
-        # Not in Russian or Japanese: there only the digits would be compared.
-        if plain and 2 * len(plain) >= len(''.join(line.split())):
-            known.setdefault(plain, line)
-    out = []
-    for line in old.splitlines():
-        if not line.isascii() and line not in lines:
-            guesses = []
-            for wrong, right in MISREAD:
-                try:
-                    guesses.append(line.encode(wrong).decode(right))
-                except UnicodeError:
-                    pass
-            exact = next((g for g in guesses if g in lines), None)
-            line = exact or known.get(_plain_letters(line)) or (guesses[0] if guesses else line)
-            if line == 'Â':
-                continue  # was a no-break space, alone in its line
-        out.append(line)
-    return '\n'.join(out)
+def same_plain_letters(a: str, b: str) -> bool:
+    """True when two texts are the same but for letters outside English. Older versions
+    misread those on some pages: "£5" was stored as "Â£5"."""
+    a, b = ([c for c in text if c.isascii() and not c.isspace()] for text in (a, b))
+    return a == b
 
 
 def drop_ignored(text: str, compiled: list) -> str:
@@ -257,15 +200,8 @@ def drop_ignored(text: str, compiled: list) -> str:
     left blank go too, so an ignored line that comes and goes is no change."""
     if not compiled:
         return text
-    def cut(text):
-        for rx in compiled:
-            text = rx.sub('', text)
-        return text
-    # First what is inside a mark: "^We use cookies" has to match when hidden too.
-    text = re.sub(r'^\[hidden: (.*)\]$', lambda m: '[hidden: %s]' % cut(m[1]), text, flags=re.MULTILINE)
-    text = cut(text)
-    # A cookie bar that is ignored must not leave its mark behind.
-    text = re.sub(r'\[hidden:\s*(\]|$)', '', text, flags=re.MULTILINE)
+    for rx in compiled:
+        text = rx.sub('', text)
     return '\n'.join(line.strip() for line in text.splitlines() if line.strip())
 
 
@@ -300,22 +236,15 @@ MAX_URL = 4000
 MAX_IMAGES = 2000
 
 
-def extract_image_urls(html: str, base_url: str, lazy: bool = True) -> list:
-    """The addresses of a page's images. With lazy also of those a script loads later,
-    which have a placeholder or nothing in src."""
+def extract_image_urls(html: str, base_url: str) -> list:
     soup = BeautifulSoup(html, 'lxml')
     base_url = link_base(soup, base_url)
     imgs = {}  # a dict for its order, without doubles
     for img in soup.find_all('img'):
         if len(imgs) >= MAX_IMAGES:
             break
-        src = img.get('src') or ''
-        if lazy and (not src or src.startswith('data:')):
-            srcset = (img.get('data-srcset') or img.get('srcset') or '').split()
-            src = img.get('data-src') or img.get('data-lazy-src') or img.get('data-original') or (srcset[0].rstrip(',') if srcset else '')
-            if src.startswith('data:'):
-                src = ''
-        if not src:
+        src = img.get('src')
+        if not src or src.startswith('data:'):  # often the placeholder of one that loads later
             continue
         try:
             full = urljoin(base_url, src)

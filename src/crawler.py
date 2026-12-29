@@ -616,15 +616,19 @@ class SiteWatcher:
                             'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
-                text = self._text_of(site_row, html, plain)
+                if site_row['css_selector']:
+                    # Plain text has no elements: "Maintenance" is not the new price.
+                    text = '' if plain else utils.extract_page_text(html, site_row['css_selector'])
+                elif not site_row['whole_page']:
+                    text = utils.extract_readable_text(html)
+                elif plain:
+                    text = '\n'.join(line.strip() for line in html.splitlines() if line.strip())
+                else:
+                    text = utils.extract_page_text(html)
             except Exception as e:
                 logger.exception('Failed to extract readable text for %s: %s', url, e)
                 counts['failed'] += 1
                 db.set_page_status(page_id, 'failed (text extraction)')
-                continue
-            if self._sent_home(row, last_ver, final_url, text):
-                counts['unreadable'] += 1
-                self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
                 continue
             if not text:
                 # Mostly pages drawn by JavaScript. Stored as a version, one blank
@@ -658,12 +662,8 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
-            if last_ver and not last_ver['read_as'] and not last_ver['content_text'].isascii():
-                # Stored by an older version, which misread some letters. Only what is
-                # different beyond that is a change.
-                before = utils.read_right(last_ver['content_text'], text)
-                old_seen = utils.drop_ignored(before, ignore)
-                reread = reread or old_seen == new_seen
+            if last_ver and not last_ver['read_as'] and utils.same_plain_letters(old_seen, new_seen):
+                reread = True  # stored by an older version, which misread some letters
             # Sign the page, time and previous version together with the text's hash.
             record = envelope.build(url, archived_at, h, images, last_ver['content_hash_chain'] if last_ver else None)
             chain = utils.hash_text(record)
@@ -687,10 +687,6 @@ class SiteWatcher:
                     old_images = []
                 known = {utils.image_name(i) for i in old_images}
                 new_images = [i for i in images if utils.image_name(i) not in known]
-                if not last_ver['envelope']:
-                    # The older version did not know about images that load later.
-                    seen = utils.extract_image_urls(html, final_url, lazy=False)
-                    new_images = [i for i in new_images if i in seen]
                 change = (last_ver['id'], added, removed, new_images)
                 event = {'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                          'new_version_id': None, 'archived_at': archived_at,
@@ -827,31 +823,6 @@ class SiteWatcher:
         # Whatever that page's status says, it answered just now. Only one that may not
         # be read is no use as the place to watch this text.
         return bool(other and other['id'] != page_row['id'] and other['status'] != 'blocked by robots.txt')
-
-    @staticmethod
-    def _sent_home(row, last_ver, final_url, text):
-        """True when a page now redirects to a homepage, here or on another domain, that
-        is not the page itself in a new place: a product no longer sold, say."""
-        target = urlparse(final_url)
-        if not last_ver or last_ver['read_from'] != '' or target.path not in ('', '/') or target.query or (
-                urlparse(row['url']).path in ('', '/')):
-            return False
-        old, new = set(last_ver['content_text'].splitlines()), set(text.splitlines())
-        # Header and footer lines are on both, so two other lines are enough to tell.
-        return len(old - new) > 2 or len(old & new) < 0.8 * len(old)
-
-    @staticmethod
-    def _text_of(site_row, html, plain):
-        if site_row['css_selector']:
-            # Plain text has no elements: "Maintenance" is not the new price.
-            return '' if plain else utils.extract_page_text(html, site_row['css_selector'])
-        if not site_row['whole_page']:
-            return utils.extract_readable_text(html)
-        if plain:
-            return '\n'.join(line.strip() for line in html.splitlines() if line.strip())
-        # In a browser, which slide of a carousel shows depends on the moment it is
-        # read. A selector says that this part matters.
-        return utils.extract_page_text(html, mark_hidden=not site_row['use_browser'])
 
     @staticmethod
     def _without_twins(rows, root):

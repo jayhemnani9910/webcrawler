@@ -46,11 +46,19 @@ def format_change(row):
     return printable('\n'.join(lines))
 
 
-def print_unread_pages(cur, site_id):
-    """How many pages of a site were not read, by reason."""
-    for r in cur.execute("SELECT CASE status WHEN 'pending' THEN 'not read yet' ELSE status END AS status, COUNT(*) AS n FROM Pages"
-                         " WHERE site_id=? AND status!='archived' GROUP BY 1 ORDER BY n DESC", (site_id,)).fetchall():
-        print(printable(f"     {r['n']} {r['status']}"))
+def say(line):
+    """print for `run`. At once: into a file or `docker logs` nothing came out until
+    the buffer was full. And with nobody left to read it, the crawls go on."""
+    try:
+        print(line, flush=True)
+    except OSError:
+        pass
+
+
+def unread_pages(cur, site_id):
+    """How many pages of a site were not read, a line for each reason."""
+    return [printable(f"     {r['n']} {r['status']}") for r in cur.execute("SELECT CASE status WHEN 'pending' THEN 'not read yet' ELSE status END AS status, COUNT(*) AS n FROM Pages"
+                         " WHERE site_id=? AND status!='archived' GROUP BY 1 ORDER BY n DESC", (site_id,)).fetchall()]
 
 
 def number(low, high):
@@ -145,7 +153,8 @@ def main():
             last = s['last_crawled'] or 'never'
             off = '' if s['active'] else ' — turned off'
             print(f"{s['id']}: {db.site_name(s)} — pages={pages} — last_crawled={last} — status={s['status']}{off}")
-            print_unread_pages(cur, s['id'])
+            for line in unread_pages(cur, s['id']):
+                print(line)
         if not sites:
             print('no sites yet; add one with: python -m src.main add-site https://example.com')
         conn.close()
@@ -204,27 +213,25 @@ def main():
             sys.exit(1)
         return
     if args.cmd == 'run':
-        # Into a file or `docker logs` nothing came out until the buffer was full.
-        sys.stdout.reconfigure(line_buffering=True)
-
         def job():
-            print('Starting crawl cycle')
             before = db.last_change_id()
+            say('Starting crawl cycle')
             if sw.run_cycle() is False:
-                print('Another crawl is still running, nothing done')
-            else:
-                print('Crawl cycle completed')
-                conn = db.get_conn()
-                for s in conn.execute("SELECT * FROM Sites s WHERE active=1 AND (status!='ok'"
-                                      " OR EXISTS (SELECT 1 FROM Pages WHERE site_id=s.id AND status='pending'))").fetchall():
-                    print(f"{db.site_name(s)}: {s['status']}")
-                    print_unread_pages(conn, s['id'])
-                conn.close()
-                urls = db.changed_urls(before)
-                if urls:
-                    print(f"{len(urls)} change{'' if len(urls) == 1 else 's'}, `changes` shows them:")
-                    for url in urls:
-                        print(printable(f'  {url}'))
+                say('Another crawl is still running, nothing done')
+                return
+            say('Crawl cycle completed')
+            conn = db.get_conn()
+            for s in conn.execute("SELECT * FROM Sites s WHERE active=1 AND (status!='ok'"
+                                  " OR EXISTS (SELECT 1 FROM Pages WHERE site_id=s.id AND status='pending'))").fetchall():
+                say(f"{db.site_name(s)}: {s['status']}")
+                for line in unread_pages(conn, s['id']):
+                    say(line)
+            conn.close()
+            urls = db.changed_urls(before)
+            if urls:
+                say(f"{len(urls)} change{'' if len(urls) == 1 else 's'}, `changes` shows them:")
+                for url in urls:
+                    say(printable(f'  {url}'))
         if args.once:
             try:
                 job()

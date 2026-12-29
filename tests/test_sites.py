@@ -1085,53 +1085,6 @@ def test_a_page_whose_site_was_added_again_during_the_fetch(web, hooked, monkeyp
     assert _all('SELECT COUNT(*) FROM PageVersions') == [(0,)] and _all('SELECT status FROM Pages') == [('pending',)]
 
 
-def test_hidden_text_is_marked():
-    def text(html, *a):
-        return utils.extract_page_text(html, *a)
-    assert text('<b>$10</b> <b hidden>$20</b>') == '$10 [hidden: $20]'
-    assert text('<b style="color:red; Display: none">$10</b> <b>$20</b>') == '[hidden: $10] $20'
-    # A closed tab: what is in it is still watched.
-    assert text('<h1>Fees</h1><div style="display:none"><p>a</p><p hidden>$5</p></div><p>end</p>') == 'Fees\n[hidden: a]\n[hidden: $5]\nend'
-    assert text('<p>x</p><div hidden><input> </div><p>y</p>') == 'x\ny'
-    stock = '<p class="s"%s>Sold out</p><p class="s"%s>In stock</p>'
-    assert text(stock % (' hidden', ''), '.s') == '[hidden: Sold out]\nIn stock'
-    assert text(stock % ('', ' hidden'), '.s') == 'Sold out\n[hidden: In stock]'
-    assert text('<div hidden><i id="p">5</i></div>', '#p') == '[hidden: 5]'
-
-
-def test_ignored_text_may_hide_and_show():
-    ignore = utils.compile_ignore_patterns('We use cookies.*\n\\d+ people viewing')
-    seen = {utils.drop_ignored(utils.extract_page_text('<p>Price</p>' + bar), ignore) for bar in (
-        '', '<div>We use cookies here</div>', '<div hidden>We use cookies here</div>', '<p hidden>7 people viewing</p>',
-        '<p>9 people viewing</p>')}
-    assert seen == {'Price'}
-    for patterns in ('^We use cookies.*\n^Accept$', '.*cookies.*\nAccept'):
-        ignore = utils.compile_ignore_patterns(patterns)
-        assert {utils.drop_ignored(utils.extract_page_text('<p>Price</p><div%s><p>We use cookies.</p><button>Accept</button></div>' % h),
-                                   ignore) for h in ('', ' hidden')} == {'Price'}
-
-
-def test_in_a_browser_hidden_text_is_marked_only_with_a_selector(web, monkeypatch):
-    class Browser:
-        def __init__(self, *a):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-        def get(self, url):
-            return 200, {'content-type': 'text/html'}, '<p class="s">One</p><p class="s" hidden>Two</p>'
-    monkeypatch.setattr(crawler.browser, 'Browser', Browser)
-    sw = crawler.SiteWatcher()
-    sw.add_site('https://b1.example/', only_page=True, use_browser=True)
-    sw.add_site('https://b2.example/', only_page=True, use_browser=True, css_selector='.s')
-    sw.run_cycle()
-    assert _all('SELECT content_text FROM PageVersions ORDER BY site_id') == [('One\nTwo',), ('One\n[hidden: Two]',)]
-
-
 def test_many_attributes_do_not_stall_the_main_article():
     article = '<p>%s</p>' % ('Long enough to be the main article, with commas. ' * 20)
     start = time.time()
@@ -1328,25 +1281,10 @@ def test_letters_misread_by_an_older_version_are_no_change(web):
     as_before()
     sw.run_cycle()
     assert _all('SELECT * FROM Changes') == [] and '£2' in _all('SELECT content_text FROM PageVersions ORDER BY id')[-1][0]
-    as_before()
     web[url] = (200, _html('Bread costs £6 today') + '<p>Milk £2</p>')
     sw.run_cycle()
     conn.close()
     assert _all('SELECT added_text, removed_text FROM Changes') == [('Bread costs £6 today', 'Bread costs £5 today')]
-
-
-def test_a_product_sent_on_to_the_homepage_is_gone(web, monkeypatch):
-    url, final = 'https://shop2.example/item', ['https://shop2.example/item']
-    monkeypatch.setattr(crawler, 'http_get', lambda *a, **k: (
-        200, {'content-type': 'text/html', 'x-final-url': final[0]}, _html('At ' + final[0])))
-    sw = crawler.SiteWatcher()
-    sw.add_site(url, only_page=True)
-    sw.add_site('https://shop2.example/index.html', only_page=True)
-    sw.run_cycle()
-    final[0] = 'https://new.example/'
-    sw.run_cycle()
-    assert _all('SELECT * FROM Changes WHERE page_version_new_id IN (SELECT id FROM PageVersions WHERE page_id=1)') == []
-    assert _all('SELECT status FROM Pages WHERE id=1') == [('redirects to https://new.example/',)]
 
 
 def test_a_304_tells_that_a_page_does_not_redirect(web, monkeypatch):
@@ -1409,77 +1347,15 @@ def test_neighbouring_tags_are_two_words():
     assert text('<pre><i>a</i><i>(</i></pre>') == 'a('
 
 
-def test_images_that_load_later():
-    html = '<img src="data:image/svg+xml,x" data-src="/a.jpg"><img data-srcset="/b.jpg 1x, /c.jpg 2x"><img src="/d.jpg"><img src="data:x">'
-    assert utils.extract_image_urls(html, 'http://i.example/') == ['http://i.example/%s.jpg' % c for c in 'abd']
-
-
 def test_a_long_list_in_a_new_order_shows_where():
     rows = ['row %d' % i for i in range(2500)]
     assert utils.compute_diff('\n'.join(rows), '\n'.join(rows[::-1])) == ('row 2499', 'row 0')
-
-
-def test_text_misread_in_any_way_is_put_right():
-    new = 'Café open\n“it’s” fine\n£5\nПривет мир'
-    for old in ('Caf√© open\n\x93it\x92s\x94 fine\nÂ£5\nПривет мир', 'CafÃ© open\nâ€œitâ€™sâ€\x9d fine\nВЈ5\nПривет мир'):
-        assert utils.read_right(old, new) == new
-    # Two lines that differ in the sign alone, and no-break spaces.
-    assert utils.read_right('Monthly \x805\nMonthly £5', 'Monthly €5\nMonthly £5') == 'Monthly €5\nMonthly £5'
-    assert utils.read_right('One\nÂ\nTwo Â three', 'One\nTwo three') == 'One\nTwo three'
-    assert utils.read_right('Привет, 5\nÂ£4', 'Пока, 5\n£5') == 'Привет, 5\n£4'  # true edits stay
-
-
-def test_a_page_that_moved_to_a_homepage_of_its_own_is_followed(web, monkeypatch):
-    url, final = 'https://many.example/product', ['https://many.example/product']
-    monkeypatch.setattr(crawler, 'http_get', lambda *a, **k: (
-        200, {'content-type': 'text/html', 'x-final-url': final[0]}, _html('One') + '<p>Two</p><p>Three $%d</p>' % price[0]))
-    price = [3]
-    sw = crawler.SiteWatcher()
-    sw.add_site(url, only_page=True)
-    sw.run_cycle()
-    final[0] = 'https://product.example/'
-    sw.run_cycle()
-    price[0] = 4
-    sw.run_cycle()
-    assert len(_all('SELECT * FROM Changes')) == 1
 
 
 def test_a_bare_www_name_replaces_one_that_never_answered(web):
     sw = crawler.SiteWatcher()
     assert sw.add_site('w3.example') == sw.add_site('www.w3.example')
     assert _all('SELECT normalized_root FROM Sites') == [('https://www.w3.example',)]
-
-
-def test_a_product_sent_home_is_gone_whatever_the_pages_share(web, monkeypatch):
-    footer = ''.join('<p>Footer %d</p>' % i for i in range(30))
-    pages = {'': '<p class="price">$5</p><p>Oak table</p><p>Solid wood</p>' + footer, 'home': '<h1>Shop</h1>' + footer}
-    now = ['']
-    monkeypatch.setattr(crawler, 'http_get', lambda url, *a, **k: (
-        200, {'content-type': 'text/html', 'x-final-url': 'https://s3.example/' if now[0] else url}, '<html><body>' + pages[now[0]] + '</body></html>'))
-    sw = crawler.SiteWatcher()
-    sw.add_site('https://s3.example/a', only_page=True)
-    sw.add_site('https://s3.example/b', only_page=True, css_selector='.price')
-    sw.run_cycle()
-    now[0] = 'home'
-    sw.run_cycle()
-    assert _all('SELECT status FROM Pages') == [('redirects to https://s3.example/',)] * 2 and _all('SELECT * FROM Changes') == []
-
-
-def test_late_images_are_not_new_after_an_upgrade(web):
-    url = 'https://lazy.example/a'
-    page = '<img data-src="/1.jpg"><img src="/2.jpg">'
-    web[url] = (200, _html('Price 5') + page)
-    sw = crawler.SiteWatcher()
-    sw.add_site(url, only_page=True)
-    sw.run_cycle()
-    conn = db.get_conn()
-    conn.execute("UPDATE PageVersions SET read_as=NULL, envelope=NULL, image_urls='[\"https://lazy.example/2.jpg\"]'")
-    conn.commit()
-    conn.close()
-    sw.run_cycle()
-    web[url] = (200, _html('Price 6') + page + '<img src="/3.jpg">')
-    sw.run_cycle()
-    assert _all('SELECT new_image_urls FROM Changes') == [('["https://lazy.example/3.jpg"]',)]
 
 
 def test_a_crawl_cut_short_says_so(web, monkeypatch, capsys):
@@ -1499,3 +1375,16 @@ def test_a_crawl_cut_short_says_so(web, monkeypatch, capsys):
     conn.close()
     page = app.test_client().get('/site/1').get_data(as_text=True)
     assert '(turned off)' in page and 'not read yet' in page
+
+
+def test_run_goes_on_when_nobody_reads_its_output(web, monkeypatch):
+    class Gone:
+        def write(self, text):
+            raise BrokenPipeError
+
+        flush = write
+    cycles = []
+    monkeypatch.setattr(crawler.SiteWatcher, 'run_cycle', lambda self: cycles.append(1))
+    monkeypatch.setattr(sys, 'stdout', Gone())
+    _cli(monkeypatch, 'run', '--once')
+    assert cycles == [1]
