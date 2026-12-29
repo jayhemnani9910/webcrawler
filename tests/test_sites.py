@@ -1027,6 +1027,30 @@ def test_output_cut_short_by_head_is_no_error(web):
     assert 'https://long.example/a' in out.stdout and out.stderr == ''
 
 
+@pytest.mark.parametrize('before, after', [('/about/', '/about'), ('/about', '/about/')])
+@pytest.mark.parametrize('dead_link_stays', [False, True])
+def test_a_page_that_only_loses_or_gains_its_last_slash_is_not_lost(web, monkeypatch, before, after, dead_link_stays):
+    base = 'https://rebuilt.example'
+    events = []
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hook.example')
+    monkeypatch.setattr(crawler, '_post_webhook', lambda event, **kw: events.append(event['event']) or True)
+    web[base] = (200, 'Home <a href="%s">About</a>' % before)
+    web[base + before] = (200, 'Open 9 to 5')
+    sw = crawler.SiteWatcher()
+    sw.add_site(base)
+    sw.run_cycle()
+    del web[base + before]
+    web[base] = (200, 'Home <a href="%s">About</a>' % after + ('<a href="%s">About</a>' % before if dead_link_stays else ''))
+    web[base + after] = (200, 'Open 9 to 5')
+    for _ in range(3):
+        sw.run_cycle()
+    web[base + after] = (200, 'Open 9 to 6')
+    sw.run_cycle()
+    assert ('Open 9 to 6', 'Open 9 to 5') in _all('SELECT added_text, removed_text FROM Changes')
+    assert events.count('gone') <= 1
+    assert ('archived',) == _all("SELECT status FROM Pages WHERE url LIKE '%about%'")[0]
+
+
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
     web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)

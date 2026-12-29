@@ -533,10 +533,11 @@ class SiteWatcher:
         # upsert pages
         if not self._settings_now(site_row):
             return counts
-        found = set()
+        found = {}  # page id -> its addresses on the site now
         for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
-            found.add(db.upsert_page(site_id, u, norm))
+            found.setdefault(db.upsert_page(site_id, u, norm), []).append(u)
+        db.try_other_addresses(site_id, found)
         # archive pending or previously archived pages
         conn = db.get_conn()
         cur = conn.cursor()
