@@ -429,7 +429,14 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
                 # Nothing was ever read there: the first address was the wrong one, say
                 # https:// for a site that only answers on http://.
                 cur.execute("UPDATE Sites SET root_url=?, normalized_root=? WHERE id=?", (root_url, normalized_root, site_id))
+                typed = cur.execute("SELECT url FROM Pages WHERE site_id=? AND typed", (site_id,)).fetchall()
                 cur.execute("DELETE FROM Pages WHERE site_id=?", (site_id,))
+                for page in typed:
+                    path = page['url'].partition('://')[2].partition('/')[2]
+                    if path:
+                        url = normalized_root + '/' + path
+                        cur.execute("INSERT OR IGNORE INTO Pages (site_id, url, normalized_url, status, typed) VALUES (?, ?, ?, 'pending', 1)",
+                                    (site_id, url, utils.normalize_url(url, urlparse(normalized_root).netloc)))
         else:
             cur.execute("INSERT INTO Sites (root_url, normalized_root, active, status, whole_page, discover) VALUES (?, ?, 1, 'ok', 1, ?)",
                         (root_url, normalized_root, int(discover)))
@@ -562,8 +569,10 @@ def _insert_version(cur, site_id, page_id, archived_at, content_text, content_ha
     try:
         cur.execute("INSERT INTO PageVersionsFTS (rowid, content_text, content_hash, site_id, archived_at, page_version_id) VALUES (?, ?, ?, ?, ?, ?)", (vid, content_text, content_hash, site_id, archived_at, vid))
     except sqlite3.Error:
-        # No FTS5, or a stale FTS row with this rowid: the version still counts.
-        pass
+        # No FTS5, or a stale FTS row with this rowid: the version still counts. Not
+        # when the disk is full: SQLite has then undone the version as well.
+        if not cur.connection.in_transaction:
+            raise
     return vid
 
 

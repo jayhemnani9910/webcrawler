@@ -28,19 +28,19 @@ def clean_site_url(url: str) -> str:
 def normalize_root(url: str) -> str:
     # Keeps "www.": the crawler fetches this address, and some sites answer only there.
     p = urlparse(url)
-    return f"{p.scheme.lower() or 'https'}://{p.netloc.lower()}"
+    login, at, host = p.netloc.rpartition('@')
+    return f"{p.scheme.lower() or 'https'}://{login}{at}{host.lower()}"
 
 def ascii_host(netloc: str) -> str:
     """netloc in lower case, "münchen.de" as the "xn--mnchen-3ya.de" that a server
     puts in its links and redirects."""
+    login, at, netloc = netloc.rpartition('@')  # a password keeps its capitals
     netloc = netloc.lower()
-    if netloc.isascii():
-        return netloc
     host, colon, port = netloc.partition(':')
     try:
-        return idna.encode(host, uts46=True).decode('ascii') + colon + port
+        return login + at + (netloc if netloc.isascii() else idna.encode(host, uts46=True).decode('ascii') + colon + port)
     except idna.IDNAError:
-        return netloc
+        return login + at + netloc
 
 
 def normalize_url(url: str, root_netloc: str) -> str:

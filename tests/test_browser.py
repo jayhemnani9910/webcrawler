@@ -238,3 +238,15 @@ def test_what_one_page_keeps_does_not_reach_the_next(js_site):
         for _ in range(2):
             assert 'Read 1<' in b.get(js_site.root + '/meter')[2]
         assert len(b._browser.contexts) == 0
+
+
+def test_a_page_cannot_lie_about_its_size(js_site, monkeypatch):
+    _needs_browser()
+    monkeypatch.setattr(browser, 'MAX_BODY_BYTES', 100_000)
+    lie = '<p>x</p><script>Object.defineProperty(document.documentElement, "outerHTML", {get: () => (%s)})</script>'
+    js_site.pages['/object'] = ((lie % '{length: 1, a: "y".repeat(1e6)}').encode(), 'text/html')
+    js_site.pages['/text'] = ((lie % '"y".repeat(1e6)').encode(), 'text/html')
+    with browser.Browser('test') as b:
+        assert b.get(js_site.root + '/object')[2] == '[object Object]'
+        assert b.get(js_site.root + '/text')[2] == ''
+        assert 'Second page' in b.get(js_site.root + '/two')[2]

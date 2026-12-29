@@ -244,9 +244,12 @@ class Browser:
             const collect = node => node.querySelectorAll('*').forEach(e => { if (e.shadowRoot) { roots.push(e.shadowRoot); collect(e.shadowRoot); } });
             collect(document);
             const top = document.documentElement;
-            const html = roots.length && top.getHTML ? '<html>' + top.getHTML({shadowRoots: roots}) + '</html>' : top.outerHTML;
-            return html.length > max ? 'x'.repeat(max + 1) : html;
+            // '' +: a script can put anything in place of outerHTML; text has an honest length.
+            const html = '' + (roots.length && top.getHTML ? '<html>' + top.getHTML({shadowRoots: roots}) + '</html>' : top.outerHTML);
+            return html.length > max || html || ' ';
         }''', arg=MAX_BODY_BYTES, timeout=READ_TIMEOUT_MS).json_value()
+        if html is True:
+            return 'x' * (MAX_BODY_BYTES + 1)
         # Half an emoji, cut by a script, cannot be stored as UTF-8.
         html = html.encode('utf-8', 'replace').decode('utf-8')
         if 'shadowrootmode' in html:

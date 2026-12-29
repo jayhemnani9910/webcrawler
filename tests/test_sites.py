@@ -1722,3 +1722,50 @@ def test_two_first_starts_share_one_key(tmp_path):
     runs = [subprocess.Popen([sys.executable, '-c', code], env=env, stdout=subprocess.PIPE, text=True) for _ in range(6)]
     assert len({r.communicate(timeout=60)[0] for r in runs}) == 1 and all(r.returncode == 0 for r in runs)
     assert sorted(p.name for p in (tmp_path / 'k').iterdir()) == ['ed25519_sk.hex', 'ed25519_vk.hex']
+
+
+def test_typed_pages_survive_a_correction_of_the_address(web):
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://pair.example/docs/')
+    sw.add_site('http://www.pair.example/news?p=1')
+    web['http://www.pair.example'] = (200, _html('Home'))
+    web['http://www.pair.example/docs/'], web['http://www.pair.example/news?p=1'] = (200, _html('Docs')), (200, _html('News'))
+    sw.run_cycle()
+    assert sorted(_all('SELECT url, status FROM Pages')) == [('http://www.pair.example' + u, 'archived') for u in ('', '/docs/', '/news?p=1')]
+
+
+def test_a_login_in_the_address_keeps_its_capitals():
+    assert utils.normalize_root('http://Bob:SeCret@Host.example:81/x') == 'http://Bob:SeCret@host.example:81'
+    assert utils.normalize_url('http://Bob:SeCret@Host.example/x', 'host.example').startswith('http://Bob:SeCret@')
+    assert utils.normalize_root('http://Host.example/x') == 'http://host.example'
+
+
+def test_a_full_disk_in_the_search_index_is_no_stored_version(web, monkeypatch):
+    class Full(sqlite3.Connection):
+        def cursor(self):
+            return super().cursor(FullCursor)
+
+    class FullCursor(sqlite3.Cursor):
+        def execute(self, sql, *args):
+            if sql.startswith('INSERT INTO PageVersionsFTS'):
+                self.connection.rollback()  # what SQLite does by itself
+                raise sqlite3.OperationalError('database or disk is full')
+            return super().execute(sql, *args)
+    web['https://disk.example/a'] = (200, _html('Text'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://disk.example/a', only_page=True)
+    connect = sqlite3.connect
+    with monkeypatch.context() as m:
+        m.setattr(db.sqlite3, 'connect', lambda *a, **k: connect(*a, **{**k, 'factory': Full}))
+        sw.run_cycle()
+    # "archived", with its ETag, meant 304 from then on and a page never stored.
+    assert _all('SELECT COUNT(*) FROM PageVersions') == [(0,)] and _all('SELECT status, last_archived FROM Pages') != [('archived', None)]
+    assert _all("SELECT 1 FROM Pages WHERE status='archived'") == []
+
+
+def test_a_broken_sitemap_is_read_up_to_the_break():
+    entry = '<url><loc>https://b.example/%d</loc></url>'
+    whole = ('<urlset>' + ''.join(entry % i for i in range(3000)) + '</urlset>').encode()
+    assert len(crawler.sitemap_locs(whole)) == 3000
+    assert len(crawler.sitemap_locs(whole[:-60])) == 2999
+    assert crawler.sitemap_locs(b'<urlset>' + b'x<' * 5000) == []
