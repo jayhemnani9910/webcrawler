@@ -313,7 +313,7 @@ class SiteWatcher:
 
     def _crawl_pages(self, site_row, fetch):
         """Crawl one site. Returns page counts: 'fetched' (read, changed or not),
-        'failed' (no usable answer), 'unreadable' (gone, or no text on it) and
+        'failed' (no usable answer), 'unreadable' (gone, no text on it, or not a web page) and
         'blocked' (disallowed by robots.txt)."""
         counts = {'fetched': 0, 'failed': 0, 'unreadable': 0, 'blocked': 0}
         root = site_row['normalized_root']
@@ -414,7 +414,8 @@ class SiteWatcher:
             validators = None
             plain = False
             # if ArchiveBox returned metadata dict, try to read archived HTML
-            if isinstance(meta, dict) and meta:
+            # (not for a browser site: the snapshot can be the page before its scripts ran)
+            if isinstance(meta, dict) and meta and not site_row['use_browser']:
                 try:
                     html, archive_entry = get_archived_html(url)
                 except Exception as e:
@@ -442,6 +443,7 @@ class SiteWatcher:
                     # A linked PDF, image or zip: its bytes decoded as text are
                     # not a page, and storing them made junk versions.
                     logger.info('Skipping %s: content type %s is not a web page', url, content_type)
+                    counts['unreadable'] += 1
                     db.set_page_status(page_id, 'not a web page')
                     continue
                 if status == 200 and body:

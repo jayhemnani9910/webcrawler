@@ -136,3 +136,19 @@ def test_blanked_signatures_do_not_pass(page, monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['main', 'verify', '--allow-unsigned'])
     main_module.main()
     assert '1 unsigned' in capsys.readouterr().out
+
+
+def test_an_old_row_without_its_chain_hash_is_caught(page):
+    """Dropping the first old version and blanking the next one's chain hash hid the gap."""
+    old1 = _store_old_style(page, 'one', '2026-01-01T00:00:00')
+    old2 = _store_old_style(page, 'two', '2026-01-02T00:00:00', old1)
+    _sql('DELETE FROM PageVersions WHERE id=?', old1['id'])
+    _sql('UPDATE PageVersions SET content_hash_chain=NULL WHERE id=?', old2['id'])
+    assert [f[0] for f in envelope.verify_all()[1]] == [old2['id']]
+
+
+def test_verify_can_look_at_one_site_only(page):
+    v1 = _store(page, 'one', '2026-01-01T00:00:00')
+    _sql('UPDATE PageVersions SET content_text=? WHERE id=?', 'edited', v1['id'])
+    other = db.add_site('https://w.example', 'https://w.example')
+    assert envelope.verify_all(other)[1] == [] and len(envelope.verify_all(page[0])[1]) == 1

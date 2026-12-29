@@ -101,7 +101,8 @@ def extract_page_text(html: str, selector: str = None) -> str:
             # A match inside another match is already part of its text.
             if not any(id(parent) in ids for parent in m.parents):
                 stack.append(('\n', False))
-                stack.extend((child, False) for child in reversed(m.contents))
+                in_pre = m.name == 'pre' or m.find_parent('pre') is not None
+                stack.extend((child, in_pre) for child in reversed(m.contents))
     while stack:
         node, in_pre = stack.pop()
         if type(node) is NavigableString:

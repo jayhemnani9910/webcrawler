@@ -45,3 +45,21 @@ def test_css_selector_is_checked_and_saved():
     assert _row(site_id)['css_selector'] == '#price'
     assert client.post('/site/%d/edit' % site_id, data={'css_selector': 'div['}).status_code == 400
     assert _row(site_id)['css_selector'] == '#price'
+
+
+def test_text_mode_and_browser_are_kept_unless_sent():
+    site_id = _site('https://modes-form.example')
+    client = app.test_client()
+    page_id = db.upsert_page(site_id, 'https://modes-form.example/', 'https://modes-form.example/')
+    db.mark_page_archived(page_id, '2026-01-01T00:00:00', ('"v1"', None))
+
+    def etag():
+        conn = db.get_conn()
+        value = conn.execute('SELECT etag FROM Pages WHERE id=?', (page_id,)).fetchone()[0]
+        conn.close()
+        return value
+
+    client.post('/site/%d/edit' % site_id, data={'active': 'on'})
+    assert (_row(site_id)['whole_page'], _row(site_id)['use_browser'], etag()) == (1, 0, '"v1"')
+    client.post('/site/%d/edit' % site_id, data={'active': 'on', 'whole_page': '0', 'use_browser': '1'})
+    assert (_row(site_id)['whole_page'], _row(site_id)['use_browser'], etag()) == (0, 1, None)

@@ -37,7 +37,8 @@ def check_version(row, url, prev_row, allow_unsigned=False):
             problems.append('signed record is missing')
         leaves = [prev_row['content_hash'] or ''] if prev_row else []
         root = merkle.merkle_root([h.encode('utf-8') for h in leaves + [row['content_hash'] or '']]).hex()
-        if row['content_hash_chain'] and row['content_hash_chain'] != root:
+        # Signing and chaining came together, so a signed row always has a chain hash.
+        if row['content_hash_chain'] != root and (row['content_hash_chain'] or row['signature']):
             problems.append('chain hash does not match the previous version')
         signed_text = row['content_text'] or ''
     if not row['signature']:

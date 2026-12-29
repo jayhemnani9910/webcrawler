@@ -310,6 +310,9 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
             site_id = cur.lastrowid
         if user_agent:
             cur.execute("UPDATE Sites SET user_agent=? WHERE id=?", (user_agent, site_id))
+        if use_browser or css_selector:
+            # Read differently from now on: an old ETag would answer "not modified".
+            cur.execute("UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?", (site_id,))
         if use_browser:
             cur.execute("UPDATE Sites SET use_browser=1 WHERE id=?", (site_id,))
         if css_selector:

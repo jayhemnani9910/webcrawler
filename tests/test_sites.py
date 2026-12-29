@@ -328,3 +328,20 @@ def test_changes_are_shown_after_a_run_and_by_command(web, monkeypatch, capsys):
     assert root in out and '  - Bread $4\n  + Bread $6' in out
     _cli(monkeypatch, 'changes', '--site', '2')
     assert 'no changes yet' in capsys.readouterr().out
+
+
+def test_a_pdf_alone_is_not_a_good_crawl(web, monkeypatch):
+    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: (200, {'content-type': 'application/pdf'}, ''))
+    crawler.SiteWatcher().add_site('https://pdf.example/menu.pdf', only_page=True)
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT status, last_crawled FROM Sites') == [('error', None)]
+    assert _all('SELECT status FROM Pages') == [('not a web page',)]
+
+
+def test_adding_a_selector_to_a_watched_site_forgets_old_etags(web):
+    sw = crawler.SiteWatcher()
+    site_id = sw.add_site('https://again.example/a', only_page=True)
+    page_id, = _all('SELECT id FROM Pages')[0]
+    db.mark_page_archived(page_id, '2026-01-01T00:00:00', ('"v1"', None))
+    assert sw.add_site('https://again.example/a', only_page=True, css_selector='#x') == site_id
+    assert _all('SELECT etag FROM Pages') == [(None,)]

@@ -18,6 +18,9 @@ services:
     image: webcrawler/watcher:latest
     build: .
     command: ["python", "-m", "src.main", "run"]
+    # Its own log file: two processes cannot rotate one.
+    environment:
+      WPS_LOG_DIR: /var/lib/website-watcher/logs/crawler
     init: true
     env_file:
       - .env.prod
@@ -33,7 +36,7 @@ services:
     volumes:
       - archivebox_data:/data
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     restart: unless-stopped
 
   ipfs:
@@ -75,7 +78,7 @@ services:
     volumes:
       - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     restart: unless-stopped
 
   grafana:

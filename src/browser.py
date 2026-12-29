@@ -93,8 +93,11 @@ class Browser:
             headers = r.headers
             if 'html' not in headers.get('content-type', 'text/html').lower():
                 # Chromium wraps text and images in a page of its own.
-                return r.status, headers, r.text() if headers['content-type'].lower().startswith('text/plain') else ''
-            html = page.content()
+                if not headers['content-type'].lower().startswith('text/plain'):
+                    return r.status, headers, ''
+                html = r.text()
+            else:
+                html = page.content()
             if len(html) > MAX_BODY_BYTES:
                 logger.warning('%s: page over %s bytes, not read', url, MAX_BODY_BYTES)
                 return r.status, headers, ''

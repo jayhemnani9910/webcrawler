@@ -53,3 +53,8 @@ def test_bad_selectors_raise_value_error():
 
 def test_controls_are_not_glued_together():
     assert utils.extract_page_text('<button>Buy</button><button>Sell</button>') == 'Buy Sell'
+
+
+def test_selecting_a_pre_keeps_its_lines():
+    assert utils.extract_page_text('<pre id="c">a\nb<b>\nc</b></pre>', '#c') == 'a\nb\nc'
+    assert utils.extract_page_text('<pre>a\n<b>b\nc</b></pre>', 'b') == 'b\nc'
