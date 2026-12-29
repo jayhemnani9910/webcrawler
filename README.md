@@ -70,7 +70,7 @@ python -m src.main add-site https://example.com/jobs --only-page --browser
 
 With `--browser`, or "Load pages with: a headless browser" on the edit page, a site's pages are loaded in headless Chromium (or an installed Chrome) and the text is taken once the scripts have run. It is slower, and text inside iframes is not read. The Docker image does not include a browser.
 
-A public site cannot send the crawler, or a page in its browser, into your own network. That does not hold against a hostile site that changes what its name resolves to: do not watch sites you distrust from a network with open devices in it.
+A public site cannot send the crawler, or a page in its browser, into your own network. That does not hold against a hostile site that plays with what its name resolves to: do not watch sites you distrust from a network with open devices in it.
 
 ## What it does not see
 
@@ -85,7 +85,7 @@ A public site cannot send the crawler, or a page in its browser, into your own n
 - The character set of a page that names none and is not UTF-8. It is guessed, and on a short page an edit can change the guess: other lines then count as changed too.
 - That a link leads somewhere else on every visit. A wiki added whole (MediaWiki) has "Random page" and "Recent changes" in its menu, which are reported at every crawl: add its articles one by one with `--only-page`.
 - Clocks, counters, random boxes and, with `--browser`, popups that open after a while are changes like any other, until an ignore pattern or a CSS selector leaves them out. Patterns are not tried on lines over 2,000 characters.
-- That two addresses are one page (`/` and `/index.html`, `/x` and `/x/` with `--only-page`, or an old address that redirects to a page found only later). Each is watched, so a change is reported for both.
+- That two addresses are one page (`/` and `/index.html`, `/x` and `/x/` with `--only-page`, or an old address that redirects to a page found only later). Each is watched, so a change is reported for both. After an upgrade from a version before signed records that also goes for an address that has always redirected to a watched page, say `/` to `/en/`; removing the site and adding it again ends it, and starts its history anew.
 - After an upgrade from a version before signed records, the first change of a page can list extra lines: older versions misread `£`, `é` and the like on some pages. If nothing else differs, the new text is stored and nothing is reported. Two cases are reported once per page: a `…` on a page in an old character set, which was not stored at all before, and pages in another old character set than the West European one (Polish, Czech, Turkish, Russian and the like) that name it only in the HTML.
 
 ## Web UI and API
