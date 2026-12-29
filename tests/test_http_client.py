@@ -1,3 +1,4 @@
+import base64
 import gzip
 import io
 import socketserver
@@ -255,3 +256,17 @@ def test_a_redirect_into_this_network_is_not_even_asked(raw_server, monkeypatch)
     ('http://[::1]/', True), ('http://[fe80::1%25lo]/', True), ('http://8.8.8.8/', False), ('http:///', False)])
 def test_an_address_in_this_network_is_known_however_it_is_written(url, private):
     assert http_client.is_private(url) == private
+
+
+@pytest.mark.parametrize('login', ['bob:hasło%2F1', 'bob:has%C5%82o%2F1'])
+def test_a_password_goes_out_as_browsers_send_it(monkeypatch, login):
+    sent = []
+
+    def send(self, request, **kwargs):
+        sent.append(request.headers.get('Authorization'))
+        raise http_client.requests.exceptions.ConnectionError('x')
+    monkeypatch.setattr(http_client.requests.Session, 'send', send)
+    monkeypatch.setattr(http_client.time, 'sleep', lambda s: None)
+    http_client.get('https://%s@h.example/' % login, retries=1)
+    http_client.get('https://h.example/', retries=1)
+    assert sent == ['Basic ' + base64.b64encode('bob:hasło/1'.encode()).decode(), None]

@@ -4,6 +4,7 @@ import ipaddress
 import math
 import re
 import requests
+from requests.utils import get_auth_from_url
 import socket
 import threading
 import time
@@ -142,6 +143,10 @@ def _get(url, **kwargs):
             target = urljoin(r.url, r.headers['location'])
             if is_private(target) and not is_private(url):
                 raise LeadsInside('redirects to the private address %s, not read' % target)
+    user, password = get_auth_from_url(url)
+    if user or password:
+        # As browsers send it. requests takes Latin-1, and fails on a Polish password.
+        kwargs['auth'] = user.encode(), password.encode()
     return requests.get(url, stream=True, hooks={'response': [_drop_redirect_body, stop_at_the_door]}, **kwargs)
 
 
