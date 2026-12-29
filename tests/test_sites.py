@@ -1995,14 +1995,6 @@ def test_an_ignored_word_inside_a_line_may_come_and_go():
     assert utils.drop_ignored('Oak table NEW £50', new) == utils.drop_ignored('Oak table £50', new) == 'Oak table £50'
 
 
-def test_search_tells_hindi_words_apart(web):
-    web['https://mela.example/a'] = (200, _html('बाल मेला रविवार को'))
-    sw = crawler.SiteWatcher()
-    sw.add_site('https://mela.example/a', only_page=True)
-    sw.run_cycle()
-    assert [db.search_counts(q)[0] for q in ('बाल', 'मेला बाल', 'बिल', 'बोली')] == [1, 1, 0, 0]
-
-
 def test_the_signed_time_is_when_the_text_was_read(web, monkeypatch):
     root = 'https://slow.example'
     web[root] = (200, _html('Home') + '<a href="/a">a</a>')

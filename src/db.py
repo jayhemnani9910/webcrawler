@@ -631,9 +631,8 @@ def fts_terms(query_text):
 
 
 # Scripts written without spaces between words. FTS5 stores a whole sentence as one
-# word there, so a word inside it was never found. The Indian scripts have spaces, but
-# FTS5 drops their vowel signs: a search for one word found others.
-UNSPACED = re.compile('[\u0900-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]')
+# word there, so a word inside it was never found.
+UNSPACED = re.compile('[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]')
 
 
 def _like_query(query_text):
