@@ -909,6 +909,23 @@ def test_the_homepage_is_compared_in_every_crawl_of_a_big_site(web, monkeypatch)
     assert _all('SELECT added_text FROM Changes ORDER BY id') == [('News 1',), ('News 2',), ('News 3',)]
 
 
+def test_run_names_a_change_when_a_site_is_removed_meanwhile(web, monkeypatch, capsys):
+    kept, other = 'https://kept.example/a', 'https://other.example/b'
+    web[kept] = web[other] = (200, 'Price 5')
+    sw = crawler.SiteWatcher()
+    sw.add_site(kept, only_page=True)
+    second = sw.add_site(other, only_page=True)
+    sw.run_cycle()
+    web[other] = (200, 'Price 6')
+    sw.run_cycle()
+    web[kept] = (200, 'Price 7')
+    cycle = crawler.SiteWatcher.run_cycle
+    monkeypatch.setattr(crawler.SiteWatcher, 'run_cycle', lambda self: db.remove_site(second) and cycle(self))
+    capsys.readouterr()
+    _cli(monkeypatch, 'run', '--once')
+    assert '1 change,' in capsys.readouterr().out
+
+
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
     web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)

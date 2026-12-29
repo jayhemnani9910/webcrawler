@@ -188,13 +188,13 @@ def crawl(monkeypatch, root):
     events = []
     monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hook.example')
     monkeypatch.setattr(crawler, '_post_webhook', lambda event: events.append(event) or True)
-    before = db.last_change_id()
+    before = max((r['id'] for r in db.recent_changes(limit=1)), default=0)
     crawler.SiteWatcher().run_cycle()
 
     def path(url):
         return url[len(root):].partition('&sid=')[0] or '/'
     changes = {path(r['url']): (r['removed_text'], r['added_text']) for r in db.recent_changes(limit=1000) if r['id'] > before}
-    assert len(changes) == db.last_change_id() - before
+    assert len(changes) == max((r['id'] for r in db.recent_changes(limit=1)), default=0) - before
     assert {path(e['page_url']): (e['removed'], e['added']) for e in events if e['event'] == 'changed'} == changes
     return changes, [path(e['page_url']) for e in events if e['event'] == 'gone']
 

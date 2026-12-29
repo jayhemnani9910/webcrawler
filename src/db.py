@@ -772,20 +772,14 @@ def recent_changes(site_id=None, limit=20, offset=0):
     return rows
 
 
-def changed_urls(after_id):
-    """The page of every change after this change id, newest first."""
+def changed_urls(since):
+    """The page of every change stored since then, newest first. Not by id: those of a
+    site removed meanwhile are used again."""
     conn = get_conn()
     rows = conn.execute("SELECT p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
-                        " LEFT JOIN Pages p ON p.id=pv.page_id WHERE c.id>? ORDER BY c.id DESC", (after_id,)).fetchall()
+                        " LEFT JOIN Pages p ON p.id=pv.page_id WHERE c.detected_at>=? ORDER BY c.id DESC", (since,)).fetchall()
     conn.close()
     return [r[0] for r in rows]
-
-
-def last_change_id():
-    conn = get_conn()
-    n = conn.execute('SELECT MAX(id) FROM Changes').fetchone()[0] or 0
-    conn.close()
-    return n
 
 
 # A webhook that stays down must not grow the database for ever.

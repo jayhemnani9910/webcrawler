@@ -6,6 +6,7 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlparse
@@ -216,7 +217,7 @@ def main():
         return
     if args.cmd == 'run':
         def job():
-            before = db.last_change_id()
+            begun = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             say('Starting crawl cycle')
             conn = db.get_conn()
             if not conn.execute('SELECT 1 FROM Sites WHERE active=1').fetchone():
@@ -234,7 +235,7 @@ def main():
                 for line in unread_pages(conn, s['id']):
                     say(line)
             conn.close()
-            urls = db.changed_urls(before)
+            urls = db.changed_urls(begun)
             if urls:
                 say(f"{len(urls)} change{'' if len(urls) == 1 else 's'}, `changes` shows them:")
                 for url in urls:
