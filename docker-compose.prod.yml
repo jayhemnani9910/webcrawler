@@ -10,7 +10,8 @@ services:
       - watcher_db:/var/lib/website-watcher
     ports:
       # Loopback: the UI has no login, and anyone who reaches it can edit sites.
-      # Put a reverse proxy with a password in front to open it up.
+      # Put a reverse proxy with a password in front to open it up, on a host name of
+      # its own, and have it pass on the Host header or the edit form answers 403.
       - "127.0.0.1:1212:1212"
     init: true
     restart: unless-stopped

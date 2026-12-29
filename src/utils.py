@@ -89,7 +89,7 @@ def check_user_agent(user_agent: str):
 
 def check_selector(selector: str):
     """A CSS selector trimmed, None when blank. Raises ValueError when it is not one."""
-    selector = (selector or '').strip()
+    selector = ' '.join((selector or '').split())  # a line break is lost in the edit form
     if not selector:
         return None
     try:

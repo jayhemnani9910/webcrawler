@@ -1,6 +1,7 @@
 """Sites whose pages are loaded in a headless browser."""
 import http.server
 import threading
+import time
 
 import pytest
 
@@ -46,6 +47,7 @@ def js_site(tmp_path, monkeypatch):
 
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(browser, 'PAUSE_MS', 300)
     Handler.root = 'http://127.0.0.1:%d' % server.server_port
     monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'b.db')
     monkeypatch.setattr(crawler.time, 'sleep', lambda s: None)
@@ -159,3 +161,47 @@ def test_odd_pages_in_the_browser(js_site, monkeypatch):
     with browser.Browser('test') as b:
         assert 'Hi ?' in b.get(js_site.root + '/half')[2]
         assert b.get(js_site.root + '/big')[::2] == (200, '')
+
+
+def _page(js_site, path, body):
+    js_site.pages = {**js_site.pages, path: (body.encode(), 'text/html')}
+
+
+def test_the_page_on_screen_counts_not_the_first_answer(js_site):
+    _needs_browser()
+    js_site.pages = {}
+    _page(js_site, '/gone', '<p>Price 5</p><script>location.href = "/nothing"</script>')
+    _page(js_site, '/dead', '<p>Price 5</p><script>location.href = "http://127.0.0.1:9/"</script>')
+    _page(js_site, '/late', '<p id="p">Loading</p><script>setTimeout(() => { p.textContent = "Price 6" }, 200)</script>')
+    _page(js_site, '/shadow', '<x-price></x-price><script>document.querySelector("x-price").attachShadow({mode: "open"}).innerHTML = "<b>Price 7</b>"</script>')
+    with browser.Browser('test') as b:
+        assert b.get(js_site.root + '/gone')[0] == 404
+        assert b.get(js_site.root + '/dead') == (0, {}, '')
+        assert 'Price 6' in b.get(js_site.root + '/late')[2]
+        from src import utils
+        assert utils.extract_page_text(b.get(js_site.root + '/shadow')[2]) == 'Price 7'
+
+
+def test_a_picture_that_never_comes_does_not_fail_the_page(js_site, monkeypatch):
+    _needs_browser()
+    import socket
+    with socket.create_server(('127.0.0.1', 0)) as silent:  # takes connections, never answers
+        js_site.pages = {}
+        _page(js_site, '/pic', '<p>Price 5</p><img src="http://127.0.0.1:%d/x.png">' % silent.getsockname()[1])
+        monkeypatch.setattr(browser, 'LOAD_TIMEOUT_MS', 500)
+        monkeypatch.setattr(browser, 'SETTLE_TIMEOUT_MS', 500)
+        with browser.Browser('test') as b:
+            assert 'Price 5' in b.get(js_site.root + '/pic')[2]
+
+
+def test_a_browser_that_hangs_is_replaced(js_site, monkeypatch):
+    _needs_browser()
+    with browser.Browser('test') as b:
+        monkeypatch.setattr(browser, 'GET_SECONDS', 1)
+        with monkeypatch.context() as m:
+            m.setattr(b, '_settle', lambda page: page.wait_for_timeout(60_000))
+            started = time.monotonic()
+            assert b.get(js_site.root + '/two') == (0, {}, '')
+            assert time.monotonic() - started < 20
+        monkeypatch.setattr(browser, 'GET_SECONDS', 60)
+        assert 'Second page' in b.get(js_site.root + '/two')[2]

@@ -312,10 +312,12 @@ class SiteWatcher:
         or user_agent not fit for a header."""
         user_agent = utils.check_user_agent(user_agent)
         css_selector = utils.check_selector(css_selector)
-        url = utils.clean_site_url(url)
+        typed, url = url, utils.clean_site_url(url)
         root = utils.normalize_root(url)
         # What the person adding it should know; the command line prints these.
         self.notes = []
+        if typed.partition('#')[2].startswith(('/', '!')):
+            self.notes.append('the part of the address after # is not used; this watches %s' % url)
         conn = db.get_conn()
         before = {r['id']: r for r in conn.execute('SELECT * FROM Sites').fetchall()}
         conn.close()
