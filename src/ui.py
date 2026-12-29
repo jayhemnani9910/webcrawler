@@ -81,14 +81,14 @@ INDEX_TMPL = _page('Watched sites', '''
 
 SITE_TMPL = _page('Site', '''
 <h1>Site {{site_name(site)}}</h1>
-<p>Last crawled: {{site.last_crawled or 'never'}} — status: {{site.status or 'ok'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
+<p>Last crawled: {{site.last_crawled or 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
 {% if not site.use_browser and pages|selectattr('status', 'equalto', 'no text')|list %}
 <p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.</p>
 {% endif %}
 <h2>Pages</h2>
 <ul>
 {% for p in pages %}
-  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived or 'never'}} — versions: {{p.versions}}{% if p.status not in ('archived', 'pending') %} — {{p.status}}{% endif %}</li>
+  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived or 'never'}} — versions: {{p.versions}}{% if p.status != 'archived' %} — {{'not read yet' if p.status == 'pending' else p.status}}{% endif %}</li>
 {% endfor %}
 </ul>
 <p><a href="/">Back</a></p>

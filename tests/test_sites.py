@@ -1480,3 +1480,22 @@ def test_late_images_are_not_new_after_an_upgrade(web):
     web[url] = (200, _html('Price 6') + page + '<img src="/3.jpg">')
     sw.run_cycle()
     assert _all('SELECT new_image_urls FROM Changes') == [('["https://lazy.example/3.jpg"]',)]
+
+
+def test_a_crawl_cut_short_says_so(web, monkeypatch, capsys):
+    root = 'https://big.example'
+    web[root] = (200, _html('Home') + '<a href="/a">a</a>')
+    web[root + '/a'] = (200, _html('A'))
+    crawler.SiteWatcher().add_site(root)
+    monkeypatch.setattr(crawler, 'MAX_SITE_SECONDS', -1)
+    capsys.readouterr()
+    _cli(monkeypatch, 'run', '--once')
+    assert '1 not read yet' in capsys.readouterr().out
+    _cli(monkeypatch, 'status')
+    assert '1 not read yet' in capsys.readouterr().out
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET active=0')
+    conn.commit()
+    conn.close()
+    page = app.test_client().get('/site/1').get_data(as_text=True)
+    assert '(turned off)' in page and 'not read yet' in page

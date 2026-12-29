@@ -21,6 +21,7 @@ x-watcher: &watcher
     WPS_KEYS_DIR: /var/lib/website-watcher/keys
     WPS_ANCHOR_DIR: /var/lib/website-watcher/anchors
     WPS_WEBHOOK_URL: ${WPS_WEBHOOK_URL:-}
+    WPS_ADMIN_TOKEN: ${WPS_ADMIN_TOKEN:-}
 
 services:
   watcher:
@@ -28,6 +29,7 @@ services:
     ports:
       # Loopback: the UI has no login, and anyone who reaches it can edit sites.
       - "127.0.0.1:1212:1212"
+    restart: unless-stopped
   crawler:
     <<: *watcher
     command: ["python", "-m", "src.main", "run"]

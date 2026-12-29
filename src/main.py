@@ -48,8 +48,8 @@ def format_change(row):
 
 def print_unread_pages(cur, site_id):
     """How many pages of a site were not read, by reason."""
-    for r in cur.execute("SELECT status, COUNT(*) AS n FROM Pages WHERE site_id=? AND status NOT IN ('archived', 'pending')"
-                         " GROUP BY status ORDER BY n DESC", (site_id,)).fetchall():
+    for r in cur.execute("SELECT CASE status WHEN 'pending' THEN 'not read yet' ELSE status END AS status, COUNT(*) AS n FROM Pages"
+                         " WHERE site_id=? AND status!='archived' GROUP BY 1 ORDER BY n DESC", (site_id,)).fetchall():
         print(printable(f"     {r['n']} {r['status']}"))
 
 
@@ -204,6 +204,9 @@ def main():
             sys.exit(1)
         return
     if args.cmd == 'run':
+        # Into a file or `docker logs` nothing came out until the buffer was full.
+        sys.stdout.reconfigure(line_buffering=True)
+
         def job():
             print('Starting crawl cycle')
             before = db.last_change_id()
@@ -212,7 +215,8 @@ def main():
             else:
                 print('Crawl cycle completed')
                 conn = db.get_conn()
-                for s in conn.execute("SELECT * FROM Sites WHERE active=1 AND status!='ok'").fetchall():
+                for s in conn.execute("SELECT * FROM Sites s WHERE active=1 AND (status!='ok'"
+                                      " OR EXISTS (SELECT 1 FROM Pages WHERE site_id=s.id AND status='pending'))").fetchall():
                     print(f"{db.site_name(s)}: {s['status']}")
                     print_unread_pages(conn, s['id'])
                 conn.close()
