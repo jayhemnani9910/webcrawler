@@ -41,7 +41,7 @@ There are no tagged releases yet.
 - A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.
 - One site gets at most 30 minutes per crawl cycle, and only one crawl runs at a time.
 - Compose publishes the web UI on 127.0.0.1 only; it has no login.
-- In the prod compose file IPFS, the libp2p relay and the OpenTimestamps simulator need `--profile experimental`.
+- In the prod compose file the OpenTimestamps simulator needs `--profile experimental`.
 - `web` serves with waitress instead of Flask's development server.
 - Pages are unique per site. Databases from before are rebuilt on the first start.
 - README rewritten around what the code does today.
@@ -102,7 +102,6 @@ There are no tagged releases yet.
 - Two watches that cover the same page both keep it.
 - Unused imports and other hits from ruff's default rules.
 - The proof upgrader checks the stamp on the OTSD server, not the local copy, so proofs can finally verify.
-- Merkle deltas are signed with the same key path as everything else, KMS included.
 - A version and its change record are written in one transaction.
 - A user agent with control or non-Latin-1 characters is refused (400) instead of breaking every fetch.
 - Saved robots rules are kept when robots.txt answers 429 or 5xx.
