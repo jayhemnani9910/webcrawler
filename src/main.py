@@ -261,7 +261,7 @@ if __name__ == '__main__':
     try:
         db.init_db()
         main()
-        sys.stdout.flush()
+        print(end='', flush=True)
     except BrokenPipeError:  # `changes | head`
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(1)

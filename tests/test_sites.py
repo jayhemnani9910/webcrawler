@@ -949,6 +949,72 @@ def test_a_refused_webhook_stays_when_a_site_is_removed_meanwhile(web, monkeypat
     assert [json.loads(r['body'])['n'] for r in db.queued_webhooks()] == ['A1']
 
 
+@pytest.fixture
+def receiver(monkeypatch):
+    """A real webhook receiver at /hook; answer(handler, event) decides what it says."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            event = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            box.answer(self, event)
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    class box:
+        got = []
+
+        @staticmethod
+        def redirect(handler, code, to):
+            handler.send_response(code)
+            handler.send_header('Location', to)
+            handler.end_headers()
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    box.port = server.server_port
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://me:S3cret@127.0.0.1:%s/hook' % box.port)
+    yield box
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_receiver_that_hangs_up_on_one_event_gets_the_others(receiver):
+    def answer(handler, event):
+        if event['n'] == 1:
+            return  # no answer at all, as after a crash in its code
+        receiver.got.append(event['n'])
+        handler.send_response(200)
+        handler.end_headers()
+    receiver.answer = answer
+    for n in (1, 2, 3):
+        db.queue_webhook({'n': n, 'page_url': 'x'})
+    crawler.send_queued_webhooks()
+    assert receiver.got == [2, 3]
+    assert [json.loads(r['body'])['n'] for r in db.queued_webhooks()] == [1]
+
+
+@pytest.mark.parametrize('code, to', [(301, '/hook/'), (302, '/login?rd=x')])
+def test_an_event_that_a_redirect_swallowed_waits_and_no_password_is_logged(receiver, caplog, code, to):
+    receiver.answer = lambda handler, event: receiver.redirect(handler, code, 'http://me:S3cret@127.0.0.1:%s%s' % (receiver.port, to))
+    db.queue_webhook({'n': 1, 'page_url': 'x'})
+    crawler.send_queued_webhooks()
+    assert len(db.queued_webhooks()) == 1
+    assert 'redirects to' in caplog.text and 'S3cret' not in caplog.text
+
+
+def test_a_mistyped_webhook_address_does_not_end_the_crawl(web, monkeypatch, capsys):
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://[your-server]/hook')
+    web['https://a.example/a'] = (200, 'Price 5')
+    crawler.SiteWatcher().add_site('https://a.example/a', only_page=True)
+    _cli(monkeypatch, 'run', '--once')
+    web['https://a.example/a'] = (200, 'Price 6')
+    _cli(monkeypatch, 'run', '--once')
+    assert '1 change,' in capsys.readouterr().out and len(db.queued_webhooks()) == 1
+
+
 def test_output_cut_short_by_head_is_no_error(web):
     web['https://long.example/a'] = (200, 'Price 5')
     sw = crawler.SiteWatcher()

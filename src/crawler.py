@@ -2,6 +2,7 @@ import io
 import re
 import sqlite3
 import requests
+from urllib3.exceptions import ProtocolError
 import logging
 import zlib
 from urllib.parse import urlparse, urljoin, urldefrag
@@ -238,7 +239,11 @@ def _post_webhook(change, patience=10):
     it was sent but not answered within patience seconds."""
     url = os.environ['WPS_WEBHOOK_URL']
     # Only the host goes in the log: webhook URLs often carry a secret token.
-    host = urlparse(url).hostname
+    try:
+        host = urlparse(url).hostname
+    except ValueError:
+        logger.warning('WPS_WEBHOOK_URL is not a web address, nothing is sent')
+        return None
     try:
         # Only the status counts. An answer that never ended held up the crawl.
         r = within(MAX_WEBHOOK_SECONDS, lambda: requests.post(url, json=change, timeout=(10, patience), stream=True))
@@ -249,7 +254,10 @@ def _post_webhook(change, patience=10):
             # the POST a GET: the change was lost. A 302 or 303 to some other page
             # is how a few hooks answer after taking it.
             logger.warning('Webhook %s redirects to %s; set WPS_WEBHOOK_URL to its final address',
-                           host, urlparse(r.url).scheme + '://' + urlparse(r.url).netloc)
+                           host, urlparse(r.url).scheme + '://' + urlparse(r.url).netloc.rpartition('@')[2])
+            return None
+        if getattr(r, 'history', None) and LOGIN_PATH.search(urlparse(r.url).path):
+            logger.warning('Webhook %s redirects to a login form, nothing arrives there', host)
             return None
         if r.status_code < 400:
             return True
@@ -261,6 +269,10 @@ def _post_webhook(change, patience=10):
         logger.warning('Webhook %s failed for %s: %s', host, change['page_url'], type(e).__name__)
         if isinstance(e, (requests.ReadTimeout, TooSlow)):
             return LATE
+        if isinstance(e, requests.ConnectionError) and e.args and isinstance(e.args[0], ProtocolError):
+            # It took the event and hung up, a crash in its code say: a refusal of this
+            # one. As "down" the event stayed first and held up all the others for good.
+            return False
     return None
 
 
