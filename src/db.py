@@ -299,7 +299,7 @@ def _complete_roots(conn):
             pass  # no address to repair it from
     # "https://www.a.com" was stored as "https://a.com", where some sites do not answer.
     for site_id, url, root in conn.execute('SELECT id, root_url, normalized_root FROM Sites WHERE discover=1'
-                                           ' AND id NOT IN (SELECT site_id FROM PageVersions WHERE site_id IS NOT NULL)').fetchall():
+                                           ' AND NOT EXISTS (SELECT 1 FROM Pages p JOIN PageVersions v ON v.page_id=p.id WHERE p.site_id=Sites.id)').fetchall():
         if url and root and utils.normalize_root(url) == root.replace('://', '://www.', 1):
             conn.execute('UPDATE Sites SET normalized_root=? WHERE id=?', (utils.normalize_root(url), site_id))
             conn.execute('DELETE FROM Pages WHERE site_id=?', (site_id,))
