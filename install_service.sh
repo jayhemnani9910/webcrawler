@@ -20,17 +20,31 @@ fi
 mkdir -p "$DATA_DIR"
 chown website-watcher:website-watcher "$DATA_DIR"
 
+# The checkout's own virtualenv when there is one, else the system python3.
+PYTHON="$BASEDIR/.venv/bin/python"
+[ -x "$PYTHON" ] || PYTHON="$(command -v python3)"
+# Try it as the service user: a checkout in a private home directory, or missing
+# packages, would otherwise only show up as a failed unit in the journal.
+if ! (cd "$BASEDIR" && runuser -u website-watcher -- "$PYTHON" -B -c 'import src.db, src.ui, src.crawler, apscheduler'); then
+  echo "User website-watcher cannot run $PYTHON in $BASEDIR." >&2
+  echo "Put the checkout somewhere it can read (for example /opt) and install requirements.txt there." >&2
+  exit 1
+fi
+
 # write a simple env file for the service (can be edited by admin)
 cat > "$ENV_FILE" <<EOF
 # Environment for website-watcher service
 WPS_DB_PATH=${WPS_DB_PATH:-$DATA_DIR/watcher.db}
+WPS_LOG_DIR=${WPS_LOG_DIR:-$DATA_DIR/logs}
+WPS_KEYS_DIR=${WPS_KEYS_DIR:-$DATA_DIR/keys}
+WPS_ANCHOR_DIR=${WPS_ANCHOR_DIR:-$DATA_DIR/anchors}
 ARCHIVEBOX_INDEX_JSON=${ARCHIVEBOX_INDEX_JSON:-}
 PYTHONUNBUFFERED=1
 EOF
 
-# The unit ships with a __BASEDIR__ placeholder because it has to point at
-# wherever this repo was installed, which only this script knows.
-sed "s|__BASEDIR__|$BASEDIR|g" "$SERVICE_SRC" > /etc/systemd/system/website-watcher.service
+# The unit ships with __BASEDIR__ and __PYTHON__ placeholders because it has to
+# point at wherever this repo was installed, which only this script knows.
+sed "s|__BASEDIR__|$BASEDIR|g; s|__PYTHON__|$PYTHON|g" "$SERVICE_SRC" > /etc/systemd/system/website-watcher.service
 cp "$TIMER_SRC" /etc/systemd/system/website-watcher.timer
 systemctl daemon-reload
 systemctl enable --now website-watcher.timer

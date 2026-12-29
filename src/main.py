@@ -36,7 +36,8 @@ def main():
     sub.add_parser('archive-index')
     ai = sub.add_parser('archive-index-set')
     ai.add_argument('path')
-    sub.add_parser('run')
+    runp = sub.add_parser('run', help='crawl now, then every 2 hours')
+    runp.add_argument('--once', action='store_true', help='crawl once and exit, for cron or a systemd timer')
     sub.add_parser('proof-worker')
     sub.add_parser('status')
     webp = sub.add_parser('web')
@@ -87,12 +88,15 @@ def main():
             print(format_search_hit(r))
         return
     if args.cmd == 'run':
-        sched = BlockingScheduler()
-        # run immediately then every 2 hours
         def job():
             print('Starting crawl cycle')
             sw.run_cycle()
             print('Crawl cycle completed')
+        if args.once:
+            job()
+            return
+        # run immediately then every 2 hours
+        sched = BlockingScheduler()
         sched.add_job(job, 'interval', hours=2)
         # run once now
         job()

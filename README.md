@@ -17,6 +17,7 @@ In the GIF I crawled a three-page test site on localhost, changed a price on the
 ```bash
 python -m src.main add-site https://example.com   # find pages from the sitemap and homepage links
 python -m src.main run                            # crawl now, then every 2 hours (Ctrl-C to stop)
+python -m src.main run --once                     # crawl one time and exit, for cron or a timer
 python -m src.main status                         # sites, page counts, last crawl, ok/partial/error
 python -m src.main search "query"                 # full-text search over every stored version, one line per hit
 python -m src.main web                            # web UI on http://127.0.0.1:1212
@@ -29,6 +30,8 @@ To run the web UI in Docker instead:
 ```bash
 docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 ```
+
+`docker compose up -d --build watcher` does the same and keeps the database, keys, anchors and logs on a named volume.
 
 ## How it works
 
@@ -61,7 +64,7 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 
 ## Running it on a schedule
 
-`systemd/` has a service and a timer that fires every 2 hours. `sudo ./install_service.sh` installs both, creates a `website-watcher` user and keeps data in `/var/lib/website-watcher`. `CRON.md` has a crontab line if you'd rather use cron.
+`systemd/` has a service and a timer that fires every 2 hours. `sudo ./install_service.sh` installs both, creates a `website-watcher` user and keeps data in `/var/lib/website-watcher`. That user must be able to read the checkout, so put it somewhere like `/opt/webcrawler`; a `.venv` in it is used when there is one. `CRON.md` has a crontab line if you'd rather use cron.
 
 `scripts/backup_db.sh` writes a gzipped SQL dump of the database to `backups/`.
 
