@@ -160,7 +160,7 @@ def with_login(root, url):
     to http://, where it could be read on the way."""
     r, u = urlparse(root), urlparse(url)
     login, at, host = r.netloc.rpartition('@')
-    if not at or '@' in u.netloc or u.netloc.lower().removeprefix('www.') != host.removeprefix('www.') or (r.scheme, u.scheme) == ('https', 'http'):
+    if not at or '@' in u.netloc or utils.ascii_host(u.netloc).removeprefix('www.') != utils.ascii_host(host).removeprefix('www.') or (r.scheme, u.scheme) == ('https', 'http'):
         return url
     return u._replace(netloc=login + at + u.netloc).geturl()
 

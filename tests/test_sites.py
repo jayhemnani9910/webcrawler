@@ -1756,6 +1756,8 @@ def test_the_login_goes_to_the_site_itself_and_nowhere_else():
     for other in ('http://site.example/a', 'https://site.example:8443/a', 'https://sub.site.example/a', 'https://site.example.evil/a', 'https://eve:x@site.example/a'):
         assert crawler.with_login(root, other) == other
     assert crawler.with_login('https://site.example', 'https://site.example/a') == 'https://site.example/a'
+    for link in ('http://münchen.example/a', 'http://xn--mnchen-3ya.example/a'):
+        assert crawler.with_login('http://u:p@münchen.example', link) == link.replace('://', '://u:p@')
 
 
 def test_a_site_behind_a_login_is_watched_whole(tmp_path, monkeypatch):
