@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   watcher:
     build: .
@@ -8,7 +6,6 @@ services:
       - .env.prod
     volumes:
       - watcher_db:/var/lib/website-watcher
-      - ./logs:/app/logs
       - ./archivebox_data:/app/archivebox_data
     ports:
       - "1212:1212"
@@ -18,7 +15,7 @@ services:
     restart: unless-stopped
 
   archivebox:
-    image: origin/archivebox:latest
+    image: archivebox/archivebox:latest
     environment:
       - PUID=1000
       - PGID=1000

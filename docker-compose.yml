@@ -1,4 +1,3 @@
-version: '3.8'
 services:
   watcher:
     build: .
@@ -9,11 +8,15 @@ services:
       # WPS_DB_PATH (F071), the container gets its own named volume instead and
       # never touches the host database. docker-compose.prod.yml already did this.
       - watcher_db:/var/lib/website-watcher
-      - ./logs:/app/logs
-      - ./backups:/app/backups
     environment:
       # FLASK_ENV was removed in Flask 2.3 and is read by nothing here.
       - WPS_DB_PATH=/var/lib/website-watcher/watcher.db
+      # On the volume, not a bind mount: Docker creates a missing ./logs owned
+      # by root, and the unprivileged user then cannot write to it.
+      - WPS_LOG_DIR=/var/lib/website-watcher/logs
+      # Left in /app, the signing key was lost with every new container.
+      - WPS_KEYS_DIR=/var/lib/website-watcher/keys
+      - WPS_ANCHOR_DIR=/var/lib/website-watcher/anchors
     ports:
       - "1212:1212"
   archivebox:
