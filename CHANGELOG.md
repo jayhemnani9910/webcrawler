@@ -26,7 +26,7 @@ There are no tagged releases yet.
 - `add-site --only-page` watches one page instead of the whole site.
 - `add-site --selector` and the edit page take a CSS selector, to watch one part of a page.
 - `add-site --browser` and the edit page load a site in a headless browser, for text drawn by JavaScript (optional, needs playwright).
-- `remove-site` deletes a site and everything stored for it.
+- `remove-site` deletes a site and everything stored for it, also from the free space of the database file.
 - `status` and the site page say why a page was not read: gone, failed, no text, not a web page, blocked by robots.txt.
 - Per-site ignore patterns: matching text does not count as a change.
 

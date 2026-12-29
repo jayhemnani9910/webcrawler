@@ -1466,7 +1466,7 @@ def test_a_full_disk_leaves_no_half_written_key(tmp_path, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(type(tmp_path), 'write_text', full)
         with pytest.raises(OSError):
-            crypto_asym.get_public_key_bytes()
+            crypto_asym.ensure_keypair()
     assert not (tmp_path / 'sk').exists()
-    first = crypto_asym.get_public_key_bytes()
-    assert crypto_asym.get_public_key_bytes() == first
+    first = crypto_asym.ensure_keypair()
+    assert crypto_asym.ensure_keypair() == first
