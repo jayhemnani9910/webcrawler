@@ -700,7 +700,14 @@ class SiteWatcher:
             read_as = db.reading_settings(site_row)
             read_from = self._read_from(site_row, url, {FINAL_URL: final_url})
             reread = bool(last_ver and last_ver['read_as'] and last_ver['read_as'] != read_as)
-            if last_ver and (last_ver['content_hash'] == h or old_seen == new_seen):
+            try:
+                known = {utils.image_name(i) for i in json.loads(last_ver['image_urls'] or '[]')} if last_ver else set()
+            except Exception:
+                known = set()
+            new_images = [i for i in images if utils.image_name(i) not in known]
+            # Read in a new way, it is only the same when the whole text is: with the old
+            # text kept, a later edit of the patterns showed what the new way leaves out.
+            if last_ver and (last_ver['content_hash'] == h and not (reread and new_images) or old_seen == new_seen and not reread):
                 if (last_ver['read_as'], last_ver['read_from']) != (read_as, read_from):
                     db.set_read(last_ver['id'], read_as, read_from)
                 db.mark_page_archived(page_id, archived_at, validators)
@@ -724,13 +731,6 @@ class SiteWatcher:
             change = event = None
             if last_ver and not reread:
                 added, removed = utils.compute_diff(old_seen, new_seen)
-                old_images = []
-                try:
-                    old_images = json.loads(last_ver['image_urls']) if last_ver['image_urls'] else []
-                except Exception:
-                    old_images = []
-                known = {utils.image_name(i) for i in old_images}
-                new_images = [i for i in images if utils.image_name(i) not in known]
                 change = (last_ver['id'], added, removed, new_images)
                 event = {'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                          'new_version_id': None, 'archived_at': archived_at,

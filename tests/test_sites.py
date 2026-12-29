@@ -2,6 +2,7 @@
 import base64
 import http.server
 import itertools
+import json
 import os
 import random
 import re
@@ -799,6 +800,41 @@ def test_archivebox_is_not_given_a_password(web, monkeypatch):
     sw.add_site('https://u:p@snap.example/a', only_page=True)
     sw.run_cycle()
     assert _all('SELECT content_text FROM PageVersions') == [('A',)]
+
+
+def test_a_pattern_taken_out_after_the_selector_changed_is_no_change(web, monkeypatch):
+    """Only the pattern made the two readings equal. The old text stayed, marked as read
+    the new way, and without the pattern its footer had been "removed"."""
+    url, sent = 'https://mode.example/a', []
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append(c['event']))
+    page = '<main><p>Price 5</p>%s</main><footer>17 views today</footer>'
+    web[url] = (200, page % '')
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    for column, value in (('ignore_patterns', r'\d+ views today'), ('css_selector', 'main'), ('ignore_patterns', '')):
+        with db.writing() as conn:
+            conn.execute('UPDATE Sites SET %s=?' % column, (value,))
+        sw.run_cycle()
+    assert sent == [] and _all('SELECT content_text FROM PageVersions ORDER BY id DESC LIMIT 1') == [('Price 5',)]
+    web[url] = (200, page % '<p>New</p>')
+    sw.run_cycle()
+    assert sent == ['changed']
+
+
+def test_pictures_only_a_browser_shows_are_not_new_at_the_next_edit(web):
+    url = 'https://lazy.example/a'
+    web[url] = (200, _html('Price 5'))
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    with db.writing() as conn:
+        conn.execute("UPDATE Sites SET css_selector='body'")  # any new way of reading
+    web[url] = (200, _html('Price 5<img src="/1.png">'))
+    sw.run_cycle()
+    web[url] = (200, _html('Price 6<img src="/1.png">'))
+    sw.run_cycle()
+    assert [json.loads(i or '[]') for i, in _all('SELECT new_image_urls FROM Changes')] == [[]]
 
 
 def test_a_page_inside_this_network_is_not_read(web, monkeypatch):
