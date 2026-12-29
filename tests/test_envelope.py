@@ -119,3 +119,20 @@ def test_verify_command_exit_codes(page, monkeypatch, capsys):
         main_module.main()
     assert e.value.code == 1
     assert 'version %d' % v2['id'] in capsys.readouterr().out
+
+
+def test_blanked_signatures_do_not_pass(page, monkeypatch, capsys):
+    """Without the key, every hash can still be recomputed and the signature blanked."""
+    site_id, page_id, url = page
+    v1 = _store(page, 'one', '2026-01-01T00:00:00')
+    h = utils.hash_text('forged')
+    record = envelope.build(url, v1['archived_at'], h, None)
+    _sql('UPDATE PageVersions SET content_text=?, content_hash=?, envelope=?, content_hash_chain=?, signature=NULL WHERE id=?',
+         'forged', h, record, utils.hash_text(record), v1['id'])
+    monkeypatch.setattr(sys, 'argv', ['main', 'verify'])
+    with pytest.raises(SystemExit):
+        main_module.main()
+    assert 'not signed' in capsys.readouterr().out
+    monkeypatch.setattr(sys, 'argv', ['main', 'verify', '--allow-unsigned'])
+    main_module.main()
+    assert '1 unsigned' in capsys.readouterr().out

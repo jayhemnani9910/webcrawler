@@ -53,6 +53,7 @@ def main():
     searchp.add_argument('query')
     verifyp = sub.add_parser('verify', help='check the hash, signature and chain of every stored version')
     verifyp.add_argument('--site', type=int, help='only this site id')
+    verifyp.add_argument('--allow-unsigned', action='store_true', help='accept versions that have no signature')
     args = parser.parse_args()
     if not args.cmd:
         parser.print_help()
@@ -137,7 +138,7 @@ def main():
         return
     if args.cmd == 'verify':
         from .envelope import verify_all
-        counts, failures = verify_all(args.site)
+        counts, failures = verify_all(args.site, args.allow_unsigned)
         for vid, url, problems in failures:
             print(f"version {vid}  {url}  {'; '.join(problems)}")
         print(f"{counts['checked']} versions checked, {len(failures)} failed, {counts['unsigned']} unsigned,"
@@ -148,8 +149,10 @@ def main():
     if args.cmd == 'run':
         def job():
             print('Starting crawl cycle')
-            sw.run_cycle()
-            print('Crawl cycle completed')
+            if sw.run_cycle() is False:
+                print('Another crawl is still running, nothing done')
+            else:
+                print('Crawl cycle completed')
         if args.once:
             job()
             return

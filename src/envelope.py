@@ -17,9 +17,10 @@ def build(url, archived_at, content_hash, prev):
                       sort_keys=True, separators=(',', ':'))
 
 
-def check_version(row, url, prev_row):
+def check_version(row, url, prev_row, allow_unsigned=False):
     """(problems, signed) for one PageVersions row. prev_row is the version of
-    the same page stored just before it, or None."""
+    the same page stored just before it, or None. No signature is a problem unless
+    allowed: hashes can be recomputed by whoever edits a row, a signature cannot."""
     problems = []
     if utils.hash_text(row['content_text'] or '') != row['content_hash']:
         problems.append('text does not match its stored hash')
@@ -39,12 +40,15 @@ def check_version(row, url, prev_row):
         if row['content_hash_chain'] and row['content_hash_chain'] != root:
             problems.append('chain hash does not match the previous version')
         signed_text = row['content_text'] or ''
-    if row['signature'] and not crypto_asym.verify_bytes(signed_text.encode('utf-8'), row['signature']):
+    if not row['signature']:
+        if not allow_unsigned:
+            problems.append('not signed')
+    elif not crypto_asym.verify_bytes(signed_text.encode('utf-8'), row['signature']):
         problems.append('signature does not match this key')
     return problems, bool(row['signature'])
 
 
-def verify_all(site_id=None):
+def verify_all(site_id=None, allow_unsigned=False):
     """Check every stored version. Returns (counts, failures): counts has
     'checked', 'unsigned' and 'text_only' (signed before envelopes existed);
     failures is a list of (version_id, url, [problems])."""
@@ -57,7 +61,7 @@ def verify_all(site_id=None):
                             + where + ' ORDER BY pv.page_id, pv.id', params):
         if prev_row and prev_row['page_id'] != row['page_id']:
             prev_row = None
-        problems, signed = check_version(row, row['url'], prev_row)
+        problems, signed = check_version(row, row['url'], prev_row, allow_unsigned)
         counts['checked'] += 1
         if not signed:
             counts['unsigned'] += 1

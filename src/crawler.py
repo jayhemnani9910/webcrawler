@@ -6,6 +6,11 @@ import time
 from datetime import datetime, timezone
 import json
 import os
+from contextlib import contextmanager
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 try:
     from reppy.robots import Robots as ReppyRobots
     _HAS_REPPY = True
@@ -23,6 +28,11 @@ USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
 
 # The longest Crawl-delay honoured from robots.txt, same cap as the edit form.
 MAX_CRAWL_DELAY = 3600
+
+# The longest one site may take per cycle. Sites are crawled one after another,
+# so a site with many pages and a long Crawl-delay kept all the others waiting
+# for days. The next cycle goes on with the pages checked longest ago.
+MAX_SITE_SECONDS = 1800
 
 
 def fetch_robots(root_url, user_agent=USER_AGENT):
@@ -157,6 +167,22 @@ def crawl_status(counts):
     return 'blocked' if counts.get('blocked') else 'ok'
 
 
+@contextmanager
+def crawl_lock():
+    """Yields True while this process holds the crawl lock, False when another
+    one does. The system drops the lock when its holder dies."""
+    if fcntl is None:
+        yield True
+        return
+    with open(str(db.DB_PATH) + '.crawl-lock', 'w') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
 class SiteWatcher:
     def __init__(self):
         db.init_db()
@@ -270,7 +296,9 @@ class SiteWatcher:
             logger.warning('Ignore patterns of site id=%s are not used: %s', site_id, e)
             ignore = []
         # refresh candidate list; a site added with --only-page has just that page
+        started = time.monotonic()
         candidates = set()
+        home = None
         if site_row['discover']:
             candidates = {root, *parse_sitemap_urls(root)}
             try:
@@ -278,22 +306,27 @@ class SiteWatcher:
                 # A disallowed homepage only hides its links; other pages may be allowed.
                 if self._allowed(parser, ua, root):
                     self._maybe_sleep(site_id, crawl_delay)
-                    status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
+                    home = status, resp_headers, body = http_get(root, headers={'User-Agent': ua}, retries=2)
                     self._last_request_time[site_id] = time.time()
                     if status == 200 and body:
                         candidates.update(extract_internal_links(body, root, urlparse(root).netloc, limit=30))
             except Exception:
                 logger.exception('Reading links from %s failed', root)
         # upsert pages
+        found = set()
         for u in candidates:
             norm = utils.normalize_url(u, urlparse(root).netloc)
-            db.upsert_page(site_id, u, norm)
+            found.add(db.upsert_page(site_id, u, norm))
         # archive pending or previously archived pages
         conn = db.get_conn()
         cur = conn.cursor()
-        rows = cur.execute("SELECT * FROM Pages WHERE site_id=?", (site_id,)).fetchall()
+        rows = cur.execute("SELECT * FROM Pages WHERE site_id=? ORDER BY last_checked IS NOT NULL, last_checked, id", (site_id,)).fetchall()
         conn.close()
-        for row in rows:
+        for n, row in enumerate(rows):
+            if n and time.monotonic() - started > MAX_SITE_SECONDS:
+                logger.warning('Stopped site id=%s after %s of %s pages (over %s minutes); the next cycle goes on from there',
+                               site_id, n, len(rows), MAX_SITE_SECONDS // 60)
+                break
             page_id = row['id']
             url = row['url']
             last_ver = db.latest_page_version(page_id)
@@ -338,11 +371,15 @@ class SiteWatcher:
                 # Only once a version exists: without one there is nothing to compare.
                 etag = row['etag'] if last_ver else None
                 lm = row['last_modified'] if last_ver else None
-                self._maybe_sleep(site_id, crawl_delay)
-                status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, etag=etag, last_modified=lm, retries=2)
+                if home and url == root:
+                    # Already read above, for its links.
+                    status, resp_headers, body = home
+                else:
+                    self._maybe_sleep(site_id, crawl_delay)
+                    status, resp_headers, body = http_get(url, headers={'User-Agent': ua}, etag=etag, last_modified=lm, retries=2)
+                    self._last_request_time[site_id] = time.time()
                 if status == 200:
                     validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
-                self._last_request_time[site_id] = time.time()
                 content_type = (resp_headers.get('content-type') or '').lower()
                 if status == 200 and content_type and not is_text_page(content_type):
                     # A linked PDF, image or zip: its bytes decoded as text are
@@ -363,6 +400,13 @@ class SiteWatcher:
                     if status in (404, 410):
                         counts['unreadable'] += 1
                         db.set_page_status(page_id, 'gone (%s)' % status)
+                        if last_ver and not (row['status'] or '').startswith('gone'):
+                            notify_change({'event': 'gone', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
+                                           'new_version_id': None, 'archived_at': archived_at,
+                                           'added': '', 'removed': '', 'new_image_urls': []})
+                        elif not last_ver and site_row['discover'] and page_id not in found:
+                            # A dead link the site no longer has: nothing stored, nothing to watch.
+                            db.forget_page(page_id)
                     else:
                         counts['failed'] += 1
                         db.set_page_status(page_id, 'failed (%s)' % (
@@ -446,13 +490,23 @@ class SiteWatcher:
                 pass
             logger.info('Stored new PageVersion id=%s for page=%s', new_vid, page_id)
             if change:
-                notify_change({'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
+                notify_change({'event': 'changed', 'site_id': site_id, 'page_url': url, 'old_version_id': last_ver['id'],
                                'new_version_id': new_vid, 'archived_at': archived_at,
                                'added': added, 'removed': removed, 'new_image_urls': new_images})
             db.mark_page_archived(page_id, archived_at, validators)
         return counts
 
     def run_cycle(self):
+        """Crawl every active site. Returns False, doing nothing, while another
+        process is crawling into the same database: a cron run can start before the
+        last one is done, and both would fetch every page."""
+        with crawl_lock() as mine:
+            if not mine:
+                logger.warning('Another crawl is still running, skipping this one')
+                return False
+            self._crawl_active_sites()
+
+    def _crawl_active_sites(self):
         conn = db.get_conn()
         cur = conn.cursor()
         sites = cur.execute("SELECT * FROM Sites WHERE active=1").fetchall()

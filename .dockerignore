@@ -4,6 +4,7 @@
 keys/
 watcher.db
 watcher.db-journal
+*.crawl-lock
 backups/
 logs/
 .env

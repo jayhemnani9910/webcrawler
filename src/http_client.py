@@ -1,8 +1,11 @@
+import ipaddress
 import math
 import requests
+import socket
 import time
 import logging
 from typing import Optional, Tuple
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +18,23 @@ RETRY_STATUSES = (429, 502, 503, 504)
 
 def _is_text_type(content_type: str) -> bool:
     return not content_type or 'html' in content_type or 'xml' in content_type or content_type.startswith('text/')
+
+
+def _is_private(url: str) -> bool:
+    """True when url's host is, or resolves to, an address off the public internet."""
+    try:
+        infos = socket.getaddrinfo(urlparse(url).hostname, None)
+    except (OSError, UnicodeError):
+        return False
+    return any(not ipaddress.ip_address(i[4][0].split('%')[0]).is_global for i in infos)
+
+
+def _leads_inside(r) -> bool:
+    """True when a public site redirected into this machine or its network, where
+    the answer (a router page, cloud credentials) must not end up in the search
+    index. A private site you chose to watch may redirect as it likes."""
+    hops = [h.url for h in r.history] + [r.url]
+    return len(hops) > 1 and not _is_private(hops[0]) and any(_is_private(u) for u in hops[1:])
 
 
 def _retry_wait(r, attempt: int) -> float:
@@ -52,6 +72,9 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
                 time.sleep(wait)
                 continue
             with r:
+                if _leads_inside(r):
+                    logger.warning('GET %s redirected to the private address %s, not read', url, r.url)
+                    return 0, {}, ''
                 content_type = r.headers.get('content-type', '').lower()
                 if r.status_code == 304 or not _is_text_type(content_type):
                     return r.status_code, r.headers, ''

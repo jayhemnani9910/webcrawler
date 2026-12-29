@@ -164,3 +164,76 @@ def test_empty_database_says_what_to_do(web, monkeypatch, capsys):
     assert 'usage' in capsys.readouterr().out
     with pytest.raises(SystemExit):
         _cli(monkeypatch, 'search', ' ')
+
+
+def test_webhook_says_once_when_a_page_is_gone(web, monkeypatch):
+    posts = []
+    monkeypatch.setattr(crawler, 'notify_change', posts.append)
+    root = 'https://gone.example'
+    web[root] = (200, _html('Home') + '<a href="/a">a</a>')
+    web[root + '/a'] = (200, _html('Here for now'))
+    crawler.SiteWatcher().add_site(root)
+    crawler.SiteWatcher().run_cycle()
+    del web[root + '/a']
+    crawler.SiteWatcher().run_cycle()
+    crawler.SiteWatcher().run_cycle()
+    assert [(p['event'], p['page_url']) for p in posts] == [('gone', root + '/a')]
+
+
+def test_dead_links_the_site_dropped_are_forgotten(web):
+    root = 'https://tidy.example'
+    web[root] = (200, _html('Home') + '<a href="/dead">a</a><a href="/was">b</a>')
+    web[root + '/was'] = (200, _html('Was here'))
+    crawler.SiteWatcher().add_site(root)
+    crawler.SiteWatcher().run_cycle()
+    web[root] = (200, _html('Home'))
+    del web[root + '/was']
+    crawler.SiteWatcher().run_cycle()
+    # /was has history, so it stays.
+    assert dict(_all('SELECT url, status FROM Pages')) == {root: 'archived', root + '/was': 'gone (404)'}
+
+
+def test_a_slow_site_gives_way_and_goes_on_next_time(web, monkeypatch):
+    """One site with a long Crawl-delay kept every other site waiting for days."""
+    root = 'https://slow.example'
+    web[root] = (200, _html('Home') + ''.join('<a href="/%d">x</a>' % i for i in range(6)))
+    for i in range(6):
+        web['%s/%d' % (root, i)] = (200, _html('Page %d' % i))
+    crawler.SiteWatcher().add_site(root)
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 600
+        return clock[0]
+
+    monkeypatch.setattr(crawler.time, 'monotonic', tick)
+    crawler.SiteWatcher().run_cycle()
+    first = len(_all('SELECT * FROM PageVersions'))
+    assert 0 < first < 7
+    for _ in range(3):
+        crawler.SiteWatcher().run_cycle()
+    assert len(_all('SELECT * FROM PageVersions')) == 7
+
+
+def test_only_one_crawl_at_a_time(web, monkeypatch, capsys):
+    root = 'https://lock.example'
+    web[root] = (200, _html('Home'))
+    crawler.SiteWatcher().add_site(root)
+    with crawler.crawl_lock() as mine:
+        assert mine
+        _cli(monkeypatch, 'run', '--once')
+        assert 'Another crawl is still running' in capsys.readouterr().out
+        assert _all('SELECT * FROM PageVersions') == []
+    _cli(monkeypatch, 'run', '--once')
+    assert len(_all('SELECT * FROM PageVersions')) == 1
+
+
+def test_the_homepage_is_fetched_once_per_crawl(web, monkeypatch):
+    root = 'https://once.example'
+    web[root] = (200, _html('Home'))
+    crawler.SiteWatcher().add_site(root)
+    seen = []
+    real = crawler.http_get
+    monkeypatch.setattr(crawler, 'http_get', lambda url, **k: seen.append(url) or real(url, **k))
+    crawler.SiteWatcher().run_cycle()
+    assert seen == [root] and len(_all('SELECT * FROM PageVersions')) == 1

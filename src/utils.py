@@ -55,11 +55,9 @@ def extract_readable_text(html: str) -> str:
         text = '\n'.join([line.strip() for line in text.splitlines() if line.strip()])
         return text
     except Exception:
-        # fallback: strip tags
-        soup = BeautifulSoup(html, 'lxml')
-        text = soup.get_text('\n')
-        text = '\n'.join([line.strip() for line in text.splitlines() if line.strip()])
-        return text
+        # Plain get_text() here also returned the page's scripts and styles.
+        return extract_page_text(html)
+
 
 # Tags that start a new line on screen. Everything else, table cells included,
 # stays on the line it is in, so a change reads "Bread $6" and not just "$6".

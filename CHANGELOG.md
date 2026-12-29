@@ -18,6 +18,7 @@ There are no tagged releases yet.
 - Each site shows how its last crawl went: ok, partial or error.
 - `run --once` crawls one time and exits. The systemd unit and the cron line use it.
 - `verify` checks the hash, signature and chain of every stored version.
+- The webhook body has an `event`: `changed`, or `gone` when a stored page answers 404 or 410.
 - `docker-compose.yml` has a `crawler` service next to the web UI; before, nothing crawled in Docker.
 - `add-site --only-page` watches one page instead of the whole site.
 - `remove-site` deletes a site and everything stored for it.
@@ -28,6 +29,9 @@ There are no tagged releases yet.
 - New versions are signed over their URL, time, hash and previous version, not the text alone. Older versions stay valid.
 - New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.
 - A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.
+- One site gets at most 30 minutes per crawl cycle, and only one crawl runs at a time.
+- Compose publishes the web UI on 127.0.0.1 only; it has no login.
+- In the prod compose file IPFS, the libp2p relay and the OpenTimestamps simulator need `--profile experimental`.
 - Pages are unique per site. Databases from before are rebuilt on the first start.
 - README rewritten around what the code does today.
 - `.gitignore` covers all `.env*` files, `anchors/` and `archivebox_data/`.
@@ -41,6 +45,8 @@ There are no tagged releases yet.
 
 ### Fixed
 - `docker compose up` on a fresh clone no longer dies on `/app/logs`; keys, anchors and logs live on the data volume.
+- The prod compose stack starts: it named an image that does not exist and needed a password its example file did not mention.
+- A public site can no longer redirect the crawler to a private address.
 - Prometheus scrapes port 1212, where the app listens.
 - The systemd service can write its logs, keys and anchors, and exits after each crawl so the timer can start the next one.
 - `add-site example.com` works without `https://`; anything that is not a web address is refused.

@@ -1,5 +1,6 @@
 import io
 
+import pytest
 import requests
 from requests.structures import CaseInsensitiveDict
 
@@ -81,3 +82,14 @@ def test_429_waits_as_told_but_not_forever(monkeypatch):
     status, headers, text = http_client.get('https://h.example/', retries=5)
     assert status == 200 and len(calls) == 5
     assert slept == [3.0, 60.0, 3, 4]
+
+
+@pytest.mark.parametrize('start,end,read', [
+    ('93.184.215.14', '127.0.0.1', False), ('93.184.215.14', '169.254.169.254', False),
+    ('93.184.215.14', '1.1.1.1', True), ('192.168.1.5', '192.168.1.6', True)])
+def test_a_public_site_cannot_redirect_the_crawler_inside(monkeypatch, start, end, read):
+    r = _resp(200, b'<p>inner page</p>')
+    first = _resp(302)
+    first.url, r.url, r.history = 'http://%s/' % start, 'http://%s/' % end, [first]
+    _serve(monkeypatch, [r])
+    assert http_client.get(first.url, retries=1) == ((200, r.headers, '<p>inner page</p>') if read else (0, {}, ''))

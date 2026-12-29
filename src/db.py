@@ -110,7 +110,8 @@ def init_db():
         except sqlite3.OperationalError:
             pass  # another process added it first
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
-    for col in ('etag', 'last_modified'):
+    # last_checked: when a crawl last tried the page, whatever came of it.
+    for col in ('etag', 'last_modified', 'last_checked'):
         if col not in page_cols:
             try:
                 cur.execute("ALTER TABLE Pages ADD COLUMN %s TEXT" % col)
@@ -244,7 +245,7 @@ def _make_pages_unique_per_site(conn):
         conn.execute('BEGIN IMMEDIATE')
         # Another process may have rebuilt it while this one waited for the lock.
         if _pages_unique_on_url_alone(conn):
-            cols = 'id, site_id, url, normalized_url, status, last_archived, etag, last_modified'
+            cols = 'id, site_id, url, normalized_url, status, last_archived, etag, last_modified, last_checked'
             conn.execute("""CREATE TABLE Pages_new (
                 id INTEGER PRIMARY KEY,
                 site_id INTEGER,
@@ -254,6 +255,7 @@ def _make_pages_unique_per_site(conn):
                 last_archived TEXT,
                 etag TEXT,
                 last_modified TEXT,
+                last_checked TEXT,
                 UNIQUE(site_id, normalized_url),
                 FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
             )""")
@@ -340,7 +342,16 @@ def upsert_page(site_id, url, normalized_url):
 def set_page_status(page_id, status):
     """Record why a page was not read in this crawl, e.g. 'gone (404)'."""
     conn = get_conn()
-    conn.execute("UPDATE Pages SET status=? WHERE id=?", (status, page_id))
+    conn.execute("UPDATE Pages SET status=?, last_checked=? WHERE id=?",
+                 (status, datetime.now(timezone.utc).replace(tzinfo=None).isoformat(), page_id))
+    conn.commit()
+    conn.close()
+
+
+def forget_page(page_id):
+    """Delete a page nothing was ever stored for."""
+    conn = get_conn()
+    conn.execute("DELETE FROM Pages WHERE id=? AND NOT EXISTS (SELECT 1 FROM PageVersions WHERE page_id=?)", (page_id, page_id))
     conn.commit()
     conn.close()
 
@@ -350,7 +361,7 @@ def mark_page_archived(page_id, archived_at, validators=None):
     the next fetch as If-None-Match / If-Modified-Since. Pass None to keep them."""
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("UPDATE Pages SET last_archived=?, status='archived' WHERE id=?", (archived_at, page_id))
+    cur.execute("UPDATE Pages SET last_archived=?, last_checked=?, status='archived' WHERE id=?", (archived_at, archived_at, page_id))
     if validators is not None:
         cur.execute("UPDATE Pages SET etag=?, last_modified=? WHERE id=?", (*validators, page_id))
     conn.commit()
