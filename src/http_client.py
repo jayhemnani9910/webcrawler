@@ -9,7 +9,7 @@ import threading
 import time
 import logging
 from typing import Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4.dammit import EncodingDetector
 
@@ -130,8 +130,18 @@ def _drop_redirect_body(r, *args, **kwargs):
         r._content, r._content_consumed = b'', True
 
 
+class LeadsInside(Exception):
+    """A public site redirects into this machine or its network."""
+
+
 def _get(url, **kwargs):
-    return requests.get(url, stream=True, hooks={'response': _drop_redirect_body}, **kwargs)
+    def stop_at_the_door(r, *args, **kwargs):
+        # Before the request goes there: a look at a router page can already do something.
+        if r.is_redirect:
+            target = urljoin(r.url, r.headers['location'])
+            if is_private(target) and not is_private(url):
+                raise LeadsInside('redirects to the private address %s, not read' % target)
+    return requests.get(url, stream=True, hooks={'response': [_drop_redirect_body, stop_at_the_door]}, **kwargs)
 
 
 def get_file(url: str, user_agent: str, limit: int) -> Tuple[int, bytes]:
@@ -150,7 +160,11 @@ def get_file(url: str, user_agent: str, limit: int) -> Tuple[int, bytes]:
                 if len(body) > limit or time.monotonic() - started > MAX_BODY_SECONDS:
                     break
             return r.status_code, bytes(body[:limit])
-    return within(MAX_BODY_SECONDS + 10, read)
+    try:
+        return within(MAX_BODY_SECONDS + 10, read)
+    except LeadsInside as e:
+        logger.warning('GET %s %s', url, e)
+        return 0, b''
 
 
 def _read_page(url, hdrs, timeout, retry_wait):
@@ -201,7 +215,7 @@ def get(url: str, headers: Optional[dict]=None, etag: Optional[str]=None, last_m
             if isinstance(answer, tuple):
                 return answer
             time.sleep(answer)
-        except TooSlow as e:
+        except (TooSlow, LeadsInside) as e:
             logger.warning('GET %s given up: %s', url, e)
             return 0, {}, ''
         except Exception as e:

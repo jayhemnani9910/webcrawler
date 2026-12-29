@@ -234,3 +234,17 @@ def test_a_failed_get_says_why_where_that_helps(monkeypatch, error, text, said):
     monkeypatch.setattr(http_client.time, 'sleep', lambda s: None)
     status, headers, _ = http_client.get('https://h.example/', retries=2)
     assert status == 0 and headers.get(http_client.FAILURE) == said
+
+
+def test_a_redirect_into_this_network_is_not_even_asked(raw_server, monkeypatch):
+    asked = []
+
+    def answer(send, path):
+        asked.append(path)
+        send(b'HTTP/1.1 302 Found\r\nLocation: /router\r\nContent-Length: 0\r\n\r\n' if path == '/' else b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+    url = raw_server(answer)
+    monkeypatch.setattr(http_client, 'is_private', lambda u: u.endswith('/router'))
+    assert http_client.get(url)[0] == 0 and http_client.get_file(url, 'ua', 100) == (0, b'')
+    assert asked == ['/', '/']
+    monkeypatch.setattr(http_client, 'is_private', lambda u: True)  # a private site may
+    assert http_client.get(url)[0] == 200 and http_client.get_file(url, 'ua', 100) == (200, b'ok')
