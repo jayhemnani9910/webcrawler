@@ -133,6 +133,7 @@ def init_db():
             except sqlite3.OperationalError:
                 pass  # another process added it first
     conn.commit()
+    _complete_roots(conn)
     _make_pages_unique_per_site(conn)
     _respell_page_keys(conn)
     # ensure PageVersions has archive_source column
@@ -257,6 +258,17 @@ def _pages_unique_on_url_alone(conn):
     return False
 
 
+def _complete_roots(conn):
+    """The first versions stored "example.com" without its http://, and such a site
+    was never crawled."""
+    for site_id, url in conn.execute("SELECT id, root_url FROM Sites WHERE normalized_root IS NULL OR normalized_root NOT LIKE '%://%'").fetchall():
+        try:
+            conn.execute('UPDATE Sites SET normalized_root=? WHERE id=?', (utils.normalize_root(utils.clean_site_url(url or '')), site_id))
+        except ValueError:
+            pass  # no address to repair it from
+    conn.commit()
+
+
 def _make_pages_unique_per_site(conn):
     """Older databases had normalized_url unique across every site, so when two
     watches overlapped (example.com and blog.example.com) the second one silently
@@ -301,8 +313,8 @@ def _make_pages_unique_per_site(conn):
             roots = {}
             for site_id, root, pages in conn.execute('SELECT s.id, s.normalized_root, COUNT(p.id) FROM Sites s'
                                                      ' LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id ORDER BY COUNT(p.id)=0, s.id').fetchall():
-                host = (root or '').partition('://')[2].removeprefix('www.')
-                if roots.setdefault(host, site_id) != site_id and not pages:
+                host = (root or '').rpartition('://')[2].removeprefix('www.')
+                if host and roots.setdefault(host, site_id) != site_id and not pages:
                     conn.execute('UPDATE Sites SET active=0 WHERE id=?', (site_id,))
             conn.execute('DROP TABLE Pages')
             conn.execute('ALTER TABLE Pages_new RENAME TO Pages')
