@@ -454,7 +454,8 @@ def feed():
         entry = ET.SubElement(root, '{%s}entry' % atom)
         link = url_for('version_view', version_id=r['page_version_new_id'], _external=True)
         add(entry, 'title', r['url'] or 'page %s' % r['page_id'])
-        add(entry, 'id', link)
+        # With the time: version ids are used again once a site is removed.
+        add(entry, 'id', link + '#' + r['detected_at'])
         add(entry, 'link', href=link)
         add(entry, 'updated', r['detected_at'] + 'Z')
         lines = ['- ' + x for x in (r['removed_text'] or '').splitlines()] + ['+ ' + x for x in (r['added_text'] or '').splitlines()]
