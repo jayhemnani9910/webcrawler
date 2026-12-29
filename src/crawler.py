@@ -17,7 +17,7 @@ from . import utils
 from . import db
 from .archivebox_interface import archive_url, archivebox_available, get_archived_html
 from .http_client import get as http_get
-from . import crypto_asym, merkle
+from . import crypto_asym, envelope
 
 USER_AGENT = 'LocalSiteWatcher/1.0 (+https://example.org)'
 
@@ -372,16 +372,13 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
-            # compute content hash chain (prototype: merkle root of previous and current)
-            if last_ver:
-                prev_hash = last_ver['content_hash'] or ''
-                chain_root = merkle.merkle_root([prev_hash.encode('utf-8'), h.encode('utf-8')]).hex()
-            else:
-                chain_root = merkle.merkle_root([h.encode('utf-8')]).hex()
-            # sign the content
+            # Sign the page, time and previous version together with the text's hash.
+            record = envelope.build(url, archived_at, h, last_ver['content_hash_chain'] if last_ver else None)
+            chain = utils.hash_text(record)
             try:
-                signature = crypto_asym.sign_bytes(text.encode('utf-8'))
+                signature = crypto_asym.sign_bytes(record.encode('utf-8'))
             except Exception:
+                logger.exception('Could not sign the new version of %s', url)
                 signature = None
             change = None
             if last_ver:
@@ -394,11 +391,15 @@ class SiteWatcher:
                 new_images = [i for i in images if i not in old_images]
                 change = (last_ver['id'], added, removed, new_images)
             new_vid = db.insert_version_with_change(site_id, page_id, archived_at, text, h, images,
-                                                    signature=signature, content_hash_chain=chain_root, change=change)
-            # anchor the content hash and store witness id (best-effort)
+                                                    signature=signature, content_hash_chain=chain, change=change,
+                                                    envelope=record, prev_vid=last_ver['id'] if last_ver else None)
+            if new_vid is None:
+                logger.info('Another crawl stored a version of %s first, skipping', url)
+                continue
+            # anchor the signed record's hash, so the timestamp covers all of it, and store witness id (best-effort)
             try:
                 from .anchor import anchor_hash
-                witness, proof_path = anchor_hash(h)
+                witness, proof_path = anchor_hash(chain)
                 conn2 = db.get_conn()
                 cur2 = conn2.cursor()
                 cur2.execute('UPDATE PageVersions SET witness_tx_id=?, proof_path=?, proof_verified=? WHERE id=?', (witness, proof_path, 0, new_vid))

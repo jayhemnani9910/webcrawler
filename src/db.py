@@ -133,6 +133,11 @@ def init_db():
             cur.execute("ALTER TABLE PageVersions ADD COLUMN proof_verified INTEGER DEFAULT 0")
         except Exception:
             pass
+    if 'envelope' not in pv_cols:
+        try:
+            cur.execute("ALTER TABLE PageVersions ADD COLUMN envelope TEXT")
+        except sqlite3.OperationalError:
+            pass  # another process added it first
     # add cultural significance and preservation metrics tables
     try:
         cur.execute("ALTER TABLE Sites ADD COLUMN cultural_significance_score REAL DEFAULT 0.0")
@@ -167,6 +172,7 @@ def init_db():
     # Every crawled page looks up its latest version, and the UI lists a site's
     # pages, so both used to scan the whole table.
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page ON PageVersions(page_id, archived_at)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page_id ON PageVersions(page_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pages_site ON Pages(site_id)")
     # crisis status table for emergency mode
     try:
@@ -278,10 +284,10 @@ def mark_page_archived(page_id, archived_at, validators=None):
     conn.commit()
     conn.close()
 
-def _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0):
+def _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, witness_tx_id=None, proof_path=None, proof_verified=0, envelope=None):
     cur.execute(
-        "INSERT INTO PageVersions (site_id, page_id, archived_at, content_text, content_hash, archive_source, signature, content_hash_chain, image_urls, witness_tx_id, proof_path, proof_verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (site_id, page_id, archived_at, content_text, content_hash, None, signature, content_hash_chain, json.dumps(image_urls), witness_tx_id, proof_path, proof_verified))
+        "INSERT INTO PageVersions (site_id, page_id, archived_at, content_text, content_hash, archive_source, signature, content_hash_chain, image_urls, witness_tx_id, proof_path, proof_verified, envelope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (site_id, page_id, archived_at, content_text, content_hash, None, signature, content_hash_chain, json.dumps(image_urls), witness_tx_id, proof_path, proof_verified, envelope))
     vid = cur.lastrowid
     # also insert into FTS index if available
     try:
@@ -305,15 +311,23 @@ def insert_page_version(site_id, page_id, archived_at, content_text, content_has
     return vid
 
 
-def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None):
+def insert_version_with_change(site_id, page_id, archived_at, content_text, content_hash, image_urls, signature=None, content_hash_chain=None, change=None, envelope=None, prev_vid=None):
     """Store a version, its search row and, when `change` = (old_vid, added, removed,
     new_image_urls) is given, its Changes row in one transaction. Committed one by
     one, a crash after the version left it with no change, and the next crawl saw
-    the same hash and never wrote one."""
+    the same hash and never wrote one.
+
+    prev_vid is the version the caller compared against (None: the page had none).
+    Returns None and stores nothing if another crawl added a version since, which
+    would store the change twice and fork the page's signed chain."""
     conn = get_conn()
     try:
         cur = conn.cursor()
-        vid = _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain)
+        cur.execute('BEGIN IMMEDIATE')
+        if cur.execute('SELECT MAX(id) FROM PageVersions WHERE page_id=?', (page_id,)).fetchone()[0] != prev_vid:
+            conn.rollback()
+            return None
+        vid = _insert_version(cur, site_id, page_id, archived_at, content_text, content_hash, image_urls, signature, content_hash_chain, envelope=envelope)
         if change:
             old_vid, added, removed, new_images = change
             _insert_change(cur, old_vid, vid, added, removed, new_images)
@@ -395,9 +409,11 @@ def search_counts(query_text, site_id=None, date_prefix=None):
     return sum(r['n'] for r in rows), sites, months
 
 def latest_page_version(page_id):
+    # By id, not archived_at: after the clock is set back, the newest time is an
+    # old version, and every crawl compared against it and stored a new copy.
     conn = get_conn()
     cur = conn.cursor()
-    row = cur.execute("SELECT * FROM PageVersions WHERE page_id=? ORDER BY archived_at DESC LIMIT 1", (page_id,)).fetchone()
+    row = cur.execute("SELECT * FROM PageVersions WHERE page_id=? ORDER BY id DESC LIMIT 1", (page_id,)).fetchone()
     conn.close()
     return row
 

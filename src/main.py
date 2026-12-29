@@ -1,6 +1,7 @@
 import argparse
 import logging
 import os
+import sys
 from logging.handlers import RotatingFileHandler
 from apscheduler.schedulers.blocking import BlockingScheduler
 from pathlib import Path
@@ -45,6 +46,8 @@ def main():
     webp.add_argument('--port', type=int, default=1212)
     searchp = sub.add_parser('search')
     searchp.add_argument('query')
+    verifyp = sub.add_parser('verify', help='check the hash, signature and chain of every stored version')
+    verifyp.add_argument('--site', type=int, help='only this site id')
     args = parser.parse_args()
     sw = SiteWatcher()
     if args.cmd == 'add-site':
@@ -86,6 +89,16 @@ def main():
         rows = db.search_page_versions(args.query, limit=20)
         for r in rows:
             print(format_search_hit(r))
+        return
+    if args.cmd == 'verify':
+        from .envelope import verify_all
+        counts, failures = verify_all(args.site)
+        for vid, url, problems in failures:
+            print(f"version {vid}  {url}  {'; '.join(problems)}")
+        print(f"{counts['checked']} versions checked, {len(failures)} failed, {counts['unsigned']} unsigned,"
+              f" {counts['text_only']} signed over the text only (stored before signed records)")
+        if failures:
+            sys.exit(1)
         return
     if args.cmd == 'run':
         def job():

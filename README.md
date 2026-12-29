@@ -20,6 +20,7 @@ python -m src.main run                            # crawl now, then every 2 hour
 python -m src.main run --once                     # crawl one time and exit, for cron or a timer
 python -m src.main status                         # sites, page counts, last crawl, ok/partial/error
 python -m src.main search "query"                 # full-text search over every stored version, one line per hit
+python -m src.main verify                         # check the hash, signature and chain of every stored version
 python -m src.main web                            # web UI on http://127.0.0.1:1212
 ```
 
@@ -40,8 +41,8 @@ docker build -t webcrawler . && docker run --rm -p 1212:1212 webcrawler
 3. `robots.txt` is fetched again on every crawl. Pages it disallows are skipped, and page fetches wait out the `Crawl-delay` its rules give this crawler (1 second if none, at most an hour), or the delay set on the edit page if that is longer.
 4. Responses that are not HTML or plain text (PDFs, images, archives) are skipped. readability-lxml pulls out the main text, and the text is hashed with SHA-256. Same hash as last time means no new version.
 5. A changed page gets a new row in `PageVersions`, and the added and removed lines go into `Changes`, with any new image URLs.
-6. Each version is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured, and gets a Merkle root over the previous and current hash.
-7. The hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file is written to `anchors/`.
+6. Each version gets a signed record: the page URL, the time, the text's hash, and the hash of the previous version's record. It is signed with Ed25519 (PyNaCl, key in `keys/`), or with AWS KMS or Vault if configured. `verify` recomputes all of it and names every version that was edited, or that follows a removed one. It cannot tell when the newest versions of a page were deleted, and someone holding your key can re-sign anything.
+7. The record's hash is timestamped with OpenTimestamps if the `ots` CLI or `OTSD_URL` is available. Otherwise a plain local anchor file, which proves nothing to others, is written to `anchors/`.
 8. If `WPS_WEBHOOK_URL` is set, each change is POSTed there as JSON: `site_id`, `page_url`, `old_version_id`, `new_version_id`, `archived_at`, `added`, `removed`, `new_image_urls`. A failing webhook is logged and never stops the crawl.
 9. Text goes into a SQLite FTS5 index. Search ranks with bm25 and returns highlighted snippets.
 
@@ -87,6 +88,7 @@ src/
   archivebox_interface.py  calls the archivebox CLI and reads its index
   db.py                    SQLite schema and FTS5 search
   ui.py                    Flask web UI and API
+  envelope.py              signed version records and the verify check
   crypto_asym.py           Ed25519 signing, KMS or local keys
   anchor.py, anchor_ots.py OpenTimestamps or local anchor files
   merkle*.py, gossip*.py, p2p.py  experimental multi-node sync

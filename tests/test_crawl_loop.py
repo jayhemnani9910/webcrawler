@@ -3,7 +3,7 @@ import itertools
 
 import pytest
 
-from src import crawler, db
+from src import crawler, db, envelope
 
 
 _site_numbers = itertools.count(1)
@@ -103,6 +103,18 @@ def test_changed_page_gets_a_new_version_and_a_change(site):
     assert len(changes) == 1
     assert '6 dollars' in changes[0]['added_text']
     assert '4 dollars' in changes[0]['removed_text']
+
+
+def test_crawled_versions_pass_verify(site):
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('first text of the page'))}
+    site.crawl()
+    site.pages[a] = (200, _page('second text of the page'))
+    site.crawl()
+    counts, failures = envelope.verify_all(site.id)
+    assert failures == [] and counts['unsigned'] == 0 and counts['text_only'] == 0
+    v1, v2 = _versions(site.id, a)
+    assert v1['content_hash_chain'] in v2['envelope']
 
 
 def test_unchanged_page_adds_nothing(site):
