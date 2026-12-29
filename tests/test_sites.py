@@ -2020,3 +2020,11 @@ def test_the_signed_time_is_when_the_text_was_read(web, monkeypatch):
     sw.run_cycle()
     stored = _all('SELECT p.url, v.archived_at FROM PageVersions v JOIN Pages p ON p.id=v.page_id')
     assert len(stored) == 2 and all(read[url] == at for url, at in stored)
+
+
+def test_a_selector_without_a_match_points_to_the_browser(web):
+    web['https://shop.example/lamp'] = (200, _html('Lamp'))
+    site_id = crawler.SiteWatcher().add_site('https://shop.example/lamp', only_page=True, css_selector='#price')
+    crawler.SiteWatcher().run_cycle()
+    body = app.test_client().get('/site/%d' % site_id).get_data(as_text=True)
+    assert 'Load this site in a browser' in body and 'the CSS selector finds nothing there' in body

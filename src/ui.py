@@ -93,8 +93,8 @@ INDEX_TMPL = _page('Watched sites', '''
 SITE_TMPL = _page('Site', '''
 <h1>Site {{site_name(site)}}</h1>
 <p>Last crawled: {{site.last_crawled ~ ' UTC' if site.last_crawled else 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
-{% if not site.use_browser and pages|selectattr('status', 'equalto', 'no text')|list %}
-<p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.{% if not site.whole_page %} Or they have no main article: watch the whole page then.{% endif %}</p>
+{% if not site.use_browser and pages|selectattr('status', 'in', ('no text', 'no text in the watched part'))|list %}
+<p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.{% if site.css_selector %} Or the CSS selector finds nothing there.{% elif not site.whole_page %} Or they have no main article: watch the whole page then.{% endif %}</p>
 {% endif %}
 <h2>Pages</h2>
 <ul>
@@ -126,7 +126,7 @@ EDIT_TMPL = _page('Edit site', '''
   <label>Only this part of the page (CSS selector): <input type="text" name="css_selector" value="{{site.css_selector or ''}}" placeholder="#price, .opening-hours"></label><br>
   <small>Leave empty for the text chosen above. A page without a match says so on the site page and stores nothing.</small><br>
   <label>Ignore when comparing (one regular expression per line):<br>
-  <textarea name="ignore_patterns" rows="5" placeholder="Last updated: .*&#10;\\d+ views">{{site.ignore_patterns or ''}}</textarea></label><br>
+  <textarea name="ignore_patterns" rows="5" placeholder="Last updated: .*&#10;[\\d,.]+ views">{{site.ignore_patterns or ''}}</textarea></label><br>
   <small>Matching text is left out when a page is checked for changes, so dates and counters do not count. Stored versions keep the full text.</small><br>
   <input type="submit" value="Save">
 </form>
