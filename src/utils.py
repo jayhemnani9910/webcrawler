@@ -1,7 +1,8 @@
 import difflib
 import re
+import string
 from collections import Counter
-from urllib.parse import urldefrag, urlparse, urljoin, urlunparse, parse_qsl, urlencode
+from urllib.parse import urldefrag, urlparse, urljoin, urlunparse, parse_qsl, quote, urlencode
 import hashlib
 import soupsieve
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -32,10 +33,12 @@ def normalize_url(url: str, root_netloc: str) -> str:
     p = urlparse(url)
     scheme = p.scheme or 'https'
     netloc = p.netloc.lower()
-    path = p.path or '/'
+    # /caf%c3%a9, /caf%C3%A9 and /café are one address.
+    path = re.sub('%[0-9a-fA-F]{2}', lambda m: m[0].upper(), quote(p.path, safe=string.punctuation)) or '/'
     # drop tracking params
-    qs = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not TRACKING_PARAMS.match(k)]
-    query = urlencode(qs)
+    # surrogateescape keeps bytes that are no UTF-8: ?tag=%EA and ?tag=%E8 are two pages.
+    qs = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True, errors='surrogateescape') if not TRACKING_PARAMS.match(k)]
+    query = urlencode(qs, errors='surrogateescape')
     # enforce same domain, treating the scheme's default port as equivalent to no port
     default_port = {'http': ':80', 'https': ':443'}.get(scheme)
     netloc_cmp = netloc[:-len(default_port)] if default_port and netloc.endswith(default_port) else netloc
@@ -46,6 +49,10 @@ def normalize_url(url: str, root_netloc: str) -> str:
     if netloc_cmp.removeprefix('www.') == root_cmp.removeprefix('www.'):
         netloc = root_netloc
     return urlunparse((scheme, netloc, path.rstrip('/') or '/', '', query, ''))
+
+def same_address(a: str, b: str, root_netloc: str) -> bool:
+    """True when two addresses are one page, http:// or https://."""
+    return urlparse(normalize_url(a, root_netloc))[1:] == urlparse(normalize_url(b, root_netloc))[1:]
 
 def extract_readable_text(html: str) -> str:
     try:
@@ -203,6 +210,10 @@ def extract_image_urls(html: str, base_url: str) -> list:
 
 # Above this many lines, old and new together, compute_diff takes the quick way.
 MAX_DIFF_LINES = 4000
+# The same for pages that repeat a few lines over and over: pairs of equal lines.
+MAX_DIFF_PAIRS = 200_000
+# Up to this many added and removed lines, compute_diff looks for the shortest answer.
+MAX_SHORTEST_DIFF = 400
 
 
 def _take(lines, counts):
@@ -215,25 +226,69 @@ def _take(lines, counts):
     return taken
 
 
+def _shortest_diff(old, new):
+    """(added, removed) lines, as few as possible (Myers' algorithm), or None when
+    more than MAX_SHORTEST_DIFF differ.
+
+    difflib goes for the longest run of equal lines. On a page that repeats itself
+    ("In stock", "Add to cart") that run sat one card further, and one new price was
+    shown as hundreds of lines."""
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    old, new = old[start:], new[start:]
+    reach = {1: 0}  # diagonal (x - y) -> how far into old it got
+    steps = []
+    for d in range(MAX_SHORTEST_DIFF + 1):
+        steps.append(dict(reach))
+        for k in range(-d, d + 1, 2):
+            down = k == -d or (k != d and reach[k - 1] < reach[k + 1])
+            x = reach[k + 1] if down else reach[k - 1] + 1
+            y = x - k
+            while x < len(old) and y < len(new) and old[x] == new[y]:
+                x, y = x + 1, y + 1
+            reach[k] = x
+            if x >= len(old) and y >= len(new):
+                break
+        else:
+            continue
+        break
+    else:
+        return None
+    added, removed = [], []
+    for d in range(d, 0, -1):  # walk back over the steps taken
+        reach = steps[d]
+        k = x - y
+        if k == -d or (k != d and reach[k - 1] < reach[k + 1]):
+            x = reach[k + 1]
+            y = x - k - 1
+            added.append(new[y])
+        else:
+            x = reach[k - 1]
+            y = x - k + 1
+            removed.append(old[x])
+    return added[::-1], removed[::-1]
+
+
 def compute_diff(old_text: str, new_text: str) -> (str, str):
     old_lines = old_text.splitlines()
     new_lines = new_text.splitlines()
-    if len(old_lines) + len(new_lines) > MAX_DIFF_LINES:
+    if len(old_lines) + len(new_lines) <= MAX_DIFF_LINES:
+        shortest = _shortest_diff(old_lines, new_lines)
+        if shortest:
+            return '\n'.join(shortest[0]), '\n'.join(shortest[1])
+    gone, came = Counter(old_lines), Counter(new_lines)
+    if len(old_lines) + len(new_lines) > MAX_DIFF_LINES or sum(n * came[line] for line, n in gone.items()) > MAX_DIFF_PAIRS:
         # difflib took a minute on a price list of 8,000 rows. Comparing counts of
         # each line gives the same answer, except that a moved line is not shown.
-        gone, came = Counter(old_lines), Counter(new_lines)
         gone, came = gone - came, came - gone
         return '\n'.join(_take(new_lines, came)), '\n'.join(_take(old_lines, gone))
-    diff = list(difflib.unified_diff(old_lines, new_lines, lineterm=''))
     added = []
     removed = []
-    # Skip the two '---'/'+++' file headers by position. Skipping by prefix also
-    # dropped real lines that start with '++' or '--', such as "++ New offer ++".
-    for line in diff[2:]:
-        if line.startswith('+'):
-            added.append(line[1:])
-        elif line.startswith('-'):
-            removed.append(line[1:])
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag != 'equal':
+            removed += old_lines[i1:i2]
+            added += new_lines[j1:j2]
     return '\n'.join(added), '\n'.join(removed)
 
 

@@ -621,7 +621,7 @@ class SiteWatcher:
             new_seen = utils.drop_ignored(text, ignore)
             # A page read in a new way is not a changed page: store it, report nothing.
             read_as = db.reading_settings(site_row)
-            read_from = '' if utils.normalize_url(final_url, urlparse(root).netloc) == row['normalized_url'] else final_url
+            read_from = '' if utils.same_address(final_url, url, urlparse(root).netloc) else final_url
             if from_archive:
                 read_from = None  # a snapshot does not tell whether the page redirected
             reread = bool(last_ver and last_ver['read_as'] and last_ver['read_as'] != read_as)

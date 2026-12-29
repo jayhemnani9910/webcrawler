@@ -1,6 +1,7 @@
 import sqlite3
 import json
 import os
+import re
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -133,6 +134,7 @@ def init_db():
                 pass  # another process added it first
     conn.commit()
     _make_pages_unique_per_site(conn)
+    _respell_page_keys(conn)
     # ensure PageVersions has archive_source column
     pv_cols = [r[1] for r in cur.execute("PRAGMA table_info(PageVersions)").fetchall()]
     if 'archive_source' not in pv_cols:
@@ -302,6 +304,20 @@ def _make_pages_unique_per_site(conn):
         raise
     finally:
         conn.execute('PRAGMA foreign_keys=ON')
+
+
+def _respell_page_keys(conn):
+    """Keys from before normalize_url wrote %c3%a9 and é as %C3%A9."""
+    odd = conn.execute("SELECT p.id, p.url, s.normalized_root FROM Pages p JOIN Sites s ON s.id=p.site_id"
+                       " WHERE p.normalized_url GLOB '*%[0-9a-f][a-f]*' OR p.normalized_url GLOB '*%[a-f][0-9]*'"
+                       " OR p.normalized_url GLOB '*[^!-~]*'").fetchall()
+    for page_id, url, root in odd:
+        try:
+            key = utils.normalize_url(url, urlparse(root).netloc)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        conn.execute('UPDATE OR IGNORE Pages SET normalized_url=? WHERE id=? AND normalized_url!=?', (key, page_id, key))
+    conn.commit()
 
 
 def site_name(site):
@@ -506,10 +522,32 @@ def fts_terms(query_text):
     return ' '.join('"%s"' % w.replace('"', '""') for w in query_text.split())
 
 
+# Scripts written without spaces between words. FTS5 stores a whole sentence as one
+# word there, so a word inside it was never found.
+UNSPACED = re.compile('[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]')
+
+
+def _plain_words(query_text):
+    """The words to look for with LIKE."""
+    if not UNSPACED.search(query_text):
+        return [query_text]
+    words = query_text.replace('"', ' ').split()
+    return [w for w in words if w not in ('AND', 'OR', 'NOT')] or [query_text]
+
+
+def _excerpt(text, word):
+    """The place in text where word is, marked as FTS5's snippet() does."""
+    at = (text or '').lower().find(word.lower())
+    if at < 0:
+        return (text or '')[:200]
+    start, end = max(0, at - 30), at + len(word)
+    return ('...' if start else '') + text[start:at] + '<b>' + text[at:end] + '</b>' + text[end:end + 60] + ('...' if len(text) > end + 60 else '')
+
+
 def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_select, like_tail, tail_params=()):
     """Run one search query shape. site_id and date_prefix (e.g. '2026-09') filter
     in SQL, before any limit. Falls back from FTS5 syntax to quoted words, and to
-    LIKE when FTS5 is missing."""
+    LIKE when FTS5 is missing or cannot tell the words apart."""
     filters, params = '', []
     if site_id is not None:
         filters += ' AND pv.site_id = ?'
@@ -518,6 +556,8 @@ def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_se
         filters += ' AND pv.archived_at LIKE ?'
         params.append(date_prefix + '%')
     try:
+        if UNSPACED.search(query_text):
+            raise LookupError
         q = (fts_select + " FROM PageVersionsFTS"
              " JOIN PageVersions pv ON pv.id = PageVersionsFTS.page_version_id LEFT JOIN Pages p ON p.id = pv.page_id"
              " WHERE PageVersionsFTS MATCH ?" + filters + fts_tail)
@@ -529,11 +569,12 @@ def _search(cur, query_text, site_id, date_prefix, fts_select, fts_tail, like_se
             # lost ranking and highlighting and needed the words side by side.
             return cur.execute(q, (fts_terms(query_text), *params, *tail_params)).fetchall()
     except Exception:
-        # fallback when FTS5 is missing: basic LIKE search, with % and _ taken literally
-        like = '%' + query_text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-        q = (like_select + " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
-             " WHERE pv.content_text LIKE ? ESCAPE '\\'" + filters + like_tail)
-        return cur.execute(q, (like, *params, *tail_params)).fetchall()
+        pass  # FTS5 is missing, or of no use here
+    # basic LIKE search, with % and _ taken literally
+    likes = ['%' + w.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%' for w in _plain_words(query_text)]
+    q = (like_select + " FROM PageVersions pv LEFT JOIN Pages p ON p.id = pv.page_id"
+         " WHERE " + ' AND '.join(["pv.content_text LIKE ? ESCAPE '\\'"] * len(likes)) + filters + like_tail)
+    return cur.execute(q, (*likes, *params, *tail_params)).fetchall()
 
 
 def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, offset=0):
@@ -541,12 +582,13 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
     content_hash, site_id, archived_at, page_id, url and a snippet with the
     matches in <b>."""
     conn = get_conn()
+    conn.create_function('excerpt', 1, lambda text: _excerpt(text, _plain_words(query_text)[0]))
     rows = _search(
         conn.cursor(), query_text, site_id, date_prefix,
         "SELECT PageVersionsFTS.page_version_id, pv.content_hash, pv.site_id, pv.archived_at, pv.page_id, p.url,"
         " snippet(PageVersionsFTS, 0, '<b>', '</b>', '...', 10) as snippet",
         " ORDER BY bm25(PageVersionsFTS), pv.id LIMIT ? OFFSET ?",
-        "SELECT pv.id as page_version_id, pv.content_hash, substr(pv.content_text, 1, 200) as snippet,"
+        "SELECT pv.id as page_version_id, pv.content_hash, excerpt(pv.content_text) as snippet,"
         " pv.site_id, pv.archived_at, pv.page_id, p.url",
         " ORDER BY pv.id LIMIT ? OFFSET ?",
         (limit, offset))

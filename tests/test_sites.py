@@ -1,6 +1,9 @@
 """Adding, naming and removing sites; what a crawl says about each page."""
+import itertools
+import random
 import sqlite3
 import sys
+from collections import Counter
 
 import pytest
 
@@ -825,3 +828,62 @@ def test_search_says_when_there_is_more(web, monkeypatch, capsys):
         main_module.main()
         out = capsys.readouterr()
         assert len(out.out.splitlines()) == int(limit) and out.err == note
+
+
+@pytest.mark.parametrize('path, final', [('/caf%c3%a9', '/caf%C3%A9'), ('/café', '/caf%C3%A9'), ('/plain', '/plain')])
+def test_a_deleted_page_that_redirects_home_is_gone_however_it_is_spelled(web, monkeypatch, path, final):
+    root, sent = 'http://spell.example', []
+    secure = 'https://spell.example'
+    monkeypatch.setattr(crawler, 'notify_change', lambda c: sent.append((c['event'], c['page_url'])))
+    web[root] = (200, _html('Home') + '<a href="%s">x</a>' % path, secure + '/')
+    web[secure + path] = (200, _html('Article'), secure + final)
+    _sites_crawl(root)
+    web[secure + path] = (200, _html('Home'), secure + '/')
+    crawler.SiteWatcher().run_cycle()
+    assert sent == [('gone', secure + path)]
+
+
+def test_one_page_however_it_is_spelled(web):
+    def key(url):
+        return utils.normalize_url(url, 't.example')
+    assert key('http://t.example/caf%c3%a9') == key('http://t.example/café') == key('http://t.example/caf%C3%A9')
+    assert key('http://t.example/a%2fb') != key('http://t.example/a/b')
+    assert key('http://t.example/?t=%EA') != key('http://t.example/?t=%E8') != key('http://t.example/?t=è')
+    assert key(key('http://t.example/a b/%c3?x=é&y=%EA')) == key('http://t.example/a b/%c3?x=é&y=%EA')
+    # Keys stored by older versions are respelled once.
+    site = db.add_site('http://t.example', 'http://t.example')
+    page = db.upsert_page(site, 'http://t.example/caf%c3%a9', 'http://t.example/caf%c3%a9')
+    db.init_db()
+    assert db.upsert_page(site, 'http://t.example/café', key('http://t.example/café')) == page
+
+
+def test_diff_of_a_page_that_repeats_its_lines():
+    cards = [line for i in range(60) for line in ('T-shirt %s' % 'SMLX'[i % 4], '$%d' % (10 + i % 3), 'In stock', 'Add to cart')]
+    new = list(cards)
+    new[41], new[122] = '$99', 'Sold out'
+    added, removed = utils.compute_diff('\n'.join(cards), '\n'.join(new))
+    assert (added, removed) == ('$99\nSold out', '%s\nIn stock' % cards[41])
+    rnd = random.Random(1)
+    for _ in range(300):  # against the textbook way
+        a, b = ([rnd.choice('abc') for _ in range(rnd.randrange(9))] for _ in range(2))
+        best = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+        for i, j in itertools.product(range(len(a)), range(len(b))):
+            best[i + 1][j + 1] = best[i][j] + 1 if a[i] == b[j] else max(best[i][j + 1], best[i + 1][j])
+        added, removed = utils._shortest_diff(a, b)
+        assert (len(b) - len(added), len(a) - len(removed)) == (best[-1][-1],) * 2
+        assert Counter(a) - Counter(removed) + Counter(added) == Counter(b)
+    same = 'In stock\n' * 1900
+    assert utils.compute_diff(same, same + 'x') == ('x', '')
+
+
+def test_search_inside_a_sentence_without_spaces(web, monkeypatch, capsys):
+    web['https://jp.example/a'] = (200, _html('この商品の価格は安いです <i>50%</i>'))
+    sw = crawler.SiteWatcher()
+    sw.add_site('https://jp.example/a', only_page=True)
+    sw.run_cycle()
+    assert db.search_page_versions('価格')[0]['snippet'].startswith('この商品の<b>価格</b>は安い')
+    assert db.search_counts('"安い" 商品')[0] == 1 and not db.search_page_versions('価格 高い')
+    monkeypatch.setattr(sys, 'argv', ['main', 'search', '価格'])
+    main_module.main()
+    assert '価格は安い' in capsys.readouterr().out
+    assert '<b>価格</b>' in app.test_client().get('/search?q=価格').get_data(as_text=True)

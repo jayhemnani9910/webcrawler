@@ -49,6 +49,9 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
 
 ### Fixed
+- On pages of 200 lines or more that repeat lines such as "In stock", a change listed unchanged lines as removed and added.
+- Search finds words inside Chinese, Japanese and Thai sentences.
+- `/caf%c3%a9` and `/café` are one page.
 - A watched site could get files or services of this machine and its network stored as pages, through links that only look like its own, subdomains pointing inside, or scripts in browser mode.
 - A server that never finishes its answer, or sends a small one that unpacks to gigabytes, no longer holds up or crashes the crawl.
 - `verify` skipped versions with an id below 1.
