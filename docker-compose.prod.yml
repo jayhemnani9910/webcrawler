@@ -1,3 +1,5 @@
+# Start with: docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+# The experimental services take part in nothing by default; add --profile experimental.
 services:
   watcher:
     build: .
@@ -6,12 +8,21 @@ services:
       - .env.prod
     volumes:
       - watcher_db:/var/lib/website-watcher
-      - ./archivebox_data:/app/archivebox_data
     ports:
-      - "1212:1212"
-    depends_on:
-      - ipfs
-      - archivebox
+      # Loopback: the UI has no login, and anyone who reaches it can edit sites.
+      # Put a reverse proxy with a password in front to open it up.
+      - "127.0.0.1:1212:1212"
+    restart: unless-stopped
+
+  crawler:
+    image: webcrawler/watcher:latest
+    build: .
+    command: ["python", "-m", "src.main", "run"]
+    init: true
+    env_file:
+      - .env.prod
+    volumes:
+      - watcher_db:/var/lib/website-watcher
     restart: unless-stopped
 
   archivebox:
@@ -26,6 +37,7 @@ services:
     restart: unless-stopped
 
   ipfs:
+    profiles: [experimental]
     # Matches docker-compose.integration.yml. go-ipfs was renamed to kubo and
     # the old image is no longer the maintained one, so the stack integration
     # tests validated was not the stack production ran.
@@ -34,10 +46,12 @@ services:
       - ipfs_data:/data/ipfs
     ports:
       - "4001:4001"
-      - "5001:5001"
+      # The IPFS API has no login either.
+      - "127.0.0.1:5001:5001"
     restart: unless-stopped
 
   libp2p_relay:
+    profiles: [experimental]
     build: ./services/libp2p-relay
     image: webcrawler/libp2p-relay:latest
     ports:
@@ -45,6 +59,7 @@ services:
     restart: unless-stopped
 
   otsd:
+    profiles: [experimental]
     build: ./services/otsd-sim
     image: webcrawler/otsd-sim:latest
     volumes:

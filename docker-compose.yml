@@ -24,7 +24,8 @@ services:
   watcher:
     <<: *watcher
     ports:
-      - "1212:1212"
+      # Loopback: the UI has no login, and anyone who reaches it can edit sites.
+      - "127.0.0.1:1212:1212"
   crawler:
     <<: *watcher
     command: ["python", "-m", "src.main", "run"]
