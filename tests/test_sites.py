@@ -1828,31 +1828,6 @@ def test_a_name_with_an_umlaut_is_the_same_site_in_both_spellings(web, monkeypat
     assert list(crawler.pages_to_watch(root, [prices.replace('https', 'http')])) == [prices]
 
 
-def test_a_link_written_both_ways_is_one_of_the_thirty():
-    root = 'https://u:p@both.example'
-    html = ''.join('<a href="/%d">x</a><a href="https://both.example/%d">x</a>' % (i, i) for i in range(18)) + ''.join('<a href="/n%d">x</a>' % i for i in range(6))
-    assert len(crawler.homepage_links(root, {}, html)) == 24
-
-
-@pytest.mark.parametrize('login', ['', 'a:pw@'])
-@pytest.mark.parametrize('own, other', [('www.abc.example', 'abc.example'), ('zoo.example', 'www.zoo.example')])
-def test_a_page_is_kept_under_the_name_of_the_site(login, own, other):
-    root = 'https://%s%s' % (login, own)
-    found = crawler.homepage_links(root, {}, '<a href="https://%s/b">b</a><a href="/b">b</a><a href="http://%s/b">b</a>' % (other, own))
-    assert next(crawler.pages_to_watch(root, found)) == root + '/b'
-
-
-def test_a_sitemap_named_with_http_is_read_with_the_login(monkeypatch):
-    asked = []
-    monkeypatch.setattr(crawler, 'get_file', lambda url, *a: asked.append(url) or (404, b''))
-    monkeypatch.setattr(crawler, 'is_private', lambda url: False)
-    crawler.parse_sitemap_urls('https://u:p@moved.example', 'Sitemap: http://moved.example/pages.xml')
-    assert asked[0] == 'https://u:p@moved.example/pages.xml'
-    asked.clear()
-    crawler.parse_sitemap_urls('https://moved.example', 'Sitemap: http://moved.example/pages.xml')
-    assert asked[0] == 'http://moved.example/pages.xml'  # may be all that its certificate allows
-
-
 def test_a_site_behind_a_login_is_watched_whole(tmp_path, monkeypatch):
     class Site(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

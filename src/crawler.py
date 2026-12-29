@@ -119,9 +119,7 @@ def parse_sitemap_urls(root_url, robots_txt='', user_agent=USER_AGENT):
     seen = set()
     found = []
     while queue and len(seen) < MAX_SITEMAPS and len(found) < MAX_SITEMAP_URLS:
-        url = queue.pop(0)
-        if '@' in root_netloc:
-            url = next(pages_to_watch(root_url, [url]))  # https:// and with the login, like a page
+        url = with_login(root_url, queue.pop(0))
         if url in seen:
             continue
         seen.add(url)
@@ -171,12 +169,11 @@ def with_login(root, url):
 
 
 def pages_to_watch(root, urls):
-    """The URLs found on a site, always in the same order, the root, its scheme and its name
-    first: of two addresses for one page (http and https, with and without www.) the first is kept. On an https:// site
+    """The URLs found on a site, always in the same order, the root and its scheme first:
+    of two addresses for one page (http and https) the first is kept. On an https:// site
     its own http:// links, from an old sitemap say, become https://."""
     scheme, host = urlparse(root).scheme, utils.site_host(urlparse(root).netloc)
-    own = urlparse(root).netloc.rpartition('@')[2]
-    for u in sorted(urls, key=lambda u: (u != root, not u.startswith(scheme + ':'), urlparse(u).netloc.rpartition('@')[2] != own, u)):
+    for u in sorted(urls, key=lambda u: (u != root, not u.startswith(scheme + ':'), u)):
         if root.startswith('https://') and u.startswith('http://') and utils.site_host(urlparse(u).netloc) == host:
             u = 'https' + u[4:]
         yield with_login(root, u)
@@ -187,9 +184,7 @@ def homepage_links(root, resp_headers, html):
     that is another domain: its links would all count as off-site."""
     root_netloc = urlparse(root).netloc
     base = utils.without_usual_port(resp_headers.get(FINAL_URL) or root, root_netloc)
-    base = urlparse(base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root)
-    # Without the login: /a and https://host/a are one link of the 30.
-    return extract_internal_links(html, base._replace(netloc=base.netloc.rpartition('@')[2]).geturl(), root_netloc, limit=30)
+    return extract_internal_links(html, base if utils.is_same_site(urlparse(base).netloc, root_netloc) else root, root_netloc, limit=30)
 
 
 ACTION_LINK = re.compile(r'(^|&)(add-to-cart|add_to_wishlist|remove_item|_wpnonce|replytocom)=', re.I)

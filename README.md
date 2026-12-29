@@ -32,7 +32,7 @@ python -m src.main remove-site 1                  # delete site 1 and everything
 python -m src.main web                            # web UI on http://127.0.0.1:1212
 ```
 
-A site behind a password box can be added as `https://user:password@host`. That address is stored and shown as typed: in the database, the log, the web UI and webhooks. The password is also sent to links with or without `www.`, and to no other address. Add only one of the two: with a password they count as two sites, and a change would be told twice. With `--browser` (below) the password goes only to the address as typed: type the one the site leads to, with `https://`, or its pages say `failed (401)`.
+A site behind a password box can be added as `https://user:password@host`. That address is stored and shown as typed: in the database, the log, the web UI and webhooks. The password is also sent to links with or without `www.`, and to no other address. If the site redirects from one to the other, its pages say `failed (401)`: add the one it leads to, and turn the first off on its edit page. With a password the two count as two sites, so with both on a change can be told twice. Such a site is read a little less thoroughly than an open one: a page listed under the name that redirects stays `failed (401)`, sitemaps named with `http://` on an `https://` site are not read, and a homepage link written both as `/a` and in full counts twice towards the 30. Add a page you miss by its own address.
 
 Data goes to `watcher.db` in the repo root. Set `WPS_DB_PATH` to put it somewhere else. `.env.example` lists every variable the code reads.
 
