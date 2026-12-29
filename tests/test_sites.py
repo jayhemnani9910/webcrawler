@@ -378,10 +378,10 @@ def test_a_page_that_breaks_the_crawl_does_not_come_first_again(web, monkeypatch
     web[root + '/bad'] = (200, _html('Bad'))
     real = utils.extract_image_urls
 
-    def boom(html, url):
+    def boom(html, url, selector=None):
         if url.endswith('/bad'):
             raise RuntimeError('unexpected')
-        return real(html, url)
+        return real(html, url, selector)
     monkeypatch.setattr(utils, 'extract_image_urls', boom)
     sw = crawler.SiteWatcher()
     sw.add_site(root)
@@ -1600,7 +1600,10 @@ def test_the_page_typed_is_watched_with_its_site(web):
 def test_the_page_typed_may_come_up_later(web):
     web['https://soon.example'] = (200, _html('Home'))
     sw = crawler.SiteWatcher()
+    sw.add_site('https://soon.example')
+    sw.run_cycle()
     sw.add_site('https://soon.example/jobs/')
+    sw.run_cycle()
     sw.run_cycle()
     assert _all("SELECT url, status FROM Pages WHERE url LIKE '%jobs%'") == [('https://soon.example/jobs/', 'gone (404)')]
     web['https://soon.example/jobs/'] = (200, _html('Baker wanted'))
@@ -1647,3 +1650,12 @@ def test_adding_a_page_again_says_that_it_keeps_its_selector(web):
     assert sw.notes == []
     sw.add_site('https://lamp.example/a', only_page=True)
     assert len(sw.notes) == 1 and 'keeps its selector #price' in sw.notes[0]
+
+
+def test_images_belong_to_the_selected_part_and_have_no_session():
+    html = '<div id="p"><img src="/a.jpg"><p><img src="/b.jpg"></p></div><img src="/rug.jpg"><img id="q" src="/c.jpg">'
+    assert utils.extract_image_urls(html, 'https://s.example/', '#p, #q') == ['https://s.example/%s.jpg' % n for n in 'abc']
+    assert len(utils.extract_image_urls(html, 'https://s.example/')) == 4
+    one, two = ('https://f.example/file.php?id=31&sid=' + c * 32 for c in 'ab')
+    assert utils.image_name(one) == utils.image_name(two) != utils.image_name(one.replace('31', '32'))
+    assert utils.image_name('https://f.example/i.php?sid=5') != utils.image_name('https://f.example/i.php?sid=6')

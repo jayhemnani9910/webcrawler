@@ -153,7 +153,8 @@ def init_db():
             pass  # another process added it first
     page_cols = [r[1] for r in cur.execute("PRAGMA table_info(Pages)").fetchall()]
     # last_checked: when a crawl last tried the page, whatever came of it.
-    for col in ('etag', 'last_modified', 'last_checked'):
+    # typed: given to add-site, so kept even while it answers 404.
+    for col in ('etag', 'last_modified', 'last_checked', 'typed'):
         if col not in page_cols:
             try:
                 cur.execute("ALTER TABLE Pages ADD COLUMN %s TEXT" % col)
@@ -336,7 +337,7 @@ def _make_pages_unique_per_site(conn):
         # Another process may have rebuilt it while this one waited for the lock.
         if _pages_unique_on_url_alone(conn):
             _merge_double_sites(conn)
-            cols = 'id, site_id, url, normalized_url, status, last_archived, etag, last_modified, last_checked'
+            cols = 'id, site_id, url, normalized_url, status, last_archived, etag, last_modified, last_checked, typed'
             conn.execute("""CREATE TABLE Pages_new (
                 id INTEGER PRIMARY KEY,
                 site_id INTEGER,
@@ -347,6 +348,7 @@ def _make_pages_unique_per_site(conn):
                 etag TEXT,
                 last_modified TEXT,
                 last_checked TEXT,
+                typed TEXT,
                 UNIQUE(site_id, normalized_url),
                 FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
             )""")

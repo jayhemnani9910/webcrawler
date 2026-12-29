@@ -122,6 +122,12 @@ def check_selector(selector: str):
     return selector
 
 
+def _outermost(matches):
+    """Without the matches inside another match: they are already part of it."""
+    ids = {id(m) for m in matches}
+    return [m for m in matches if not any(id(parent) in ids for parent in m.parents)]
+
+
 def extract_page_text(html: str, selector: str = None) -> str:
     """All the text of a page, menus aside, one line per block or table row.
     With a CSS selector, only the text inside the elements it matches.
@@ -135,15 +141,11 @@ def extract_page_text(html: str, selector: str = None) -> str:
     # on it are separators to write once the tag before them is done.
     stack = [(soup, False)]
     if selector:
-        matches = soup.select(selector)
-        ids = {id(m) for m in matches}
         stack = []
-        for m in reversed(matches):
-            # A match inside another match is already part of its text.
-            if not any(id(parent) in ids for parent in m.parents):
-                stack.append(('\n', False))
-                in_pre = m.name == 'pre' or m.find_parent('pre') is not None
-                stack.extend((child, in_pre) for child in reversed(m.contents))
+        for m in reversed(_outermost(soup.select(selector))):
+            stack.append(('\n', False))
+            in_pre = m.name == 'pre' or m.find_parent('pre') is not None
+            stack.extend((child, in_pre) for child in reversed(m.contents))
     while stack:
         node, in_pre = stack.pop()
         if type(node) is NavigableString:
@@ -242,8 +244,9 @@ def link_base(soup, url: str) -> str:
 
 def image_name(url: str) -> str:
     """An image's address without the ?v=123 of a file, which only defeats caches, and
-    without http://, https:// and www.: a site that moves to https:// has no new images."""
-    url = re.sub(r'^https?://(www\.)?', '', url)
+    without http://, https:// and www.: a site that moves to https:// has no new images.
+    Nor has a phpBB page its session id, as in normalize_url."""
+    url = re.sub(r'^https?://(www\.)?|(?<=[?&])sid=[0-9a-f]{32}(&|$)', '', url)
     path = url.partition('?')[0]
     return path if re.search(r'\.(jpe?g|png|gif|webp|avif|svg|ico)$', path, re.I) else url
 
@@ -254,11 +257,13 @@ MAX_URL = 4000
 MAX_IMAGES = 2000
 
 
-def extract_image_urls(html: str, base_url: str) -> list:
+def extract_image_urls(html: str, base_url: str, selector: str = None) -> list:
+    """The images of a page, or of the parts a CSS selector matches."""
     soup = BeautifulSoup(html, 'lxml')
     base_url = link_base(soup, base_url)
+    found = _outermost(soup.select(selector)) if selector else [soup]
     imgs = {}  # a dict for its order, without doubles
-    for img in soup.find_all('img'):
+    for img in (i for part in found for i in ([part] if part.name == 'img' else part.find_all('img'))):
         if len(imgs) >= MAX_IMAGES:
             break
         src = img.get('src')

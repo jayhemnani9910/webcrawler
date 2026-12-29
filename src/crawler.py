@@ -414,6 +414,8 @@ class SiteWatcher:
         for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
             db.upsert_page(site_id, u, norm)
+        with db.writing() as conn:
+            conn.execute('UPDATE Pages SET typed=1 WHERE site_id=? AND normalized_url=?', (site_id, utils.normalize_url(url, urlparse(root).netloc)))
         return site_id
 
     def crawl_site(self, site_row):
@@ -476,7 +478,7 @@ class SiteWatcher:
             ua = site_row['user_agent'] or USER_AGENT
             candidates = {root, *parse_sitemap_urls(root, robots_txt, ua)}
             if utils.is_site_url(site_row['root_url'] or '', urlparse(root).netloc):
-                candidates.add(site_row['root_url'])  # the page typed at add-site; it may not be up yet
+                candidates.add(site_row['root_url'])  # the page typed at add-site: older versions did not read it
             try:
                 # A disallowed homepage only hides its links; other pages may be allowed.
                 if self._allowed(parser, ua, root):
@@ -621,7 +623,7 @@ class SiteWatcher:
                     if status in (404, 410):
                         counts['unreadable'] += 1
                         self._page_gone(row, last_ver, 'gone (%s)' % status, archived_at)
-                        if not last_ver and site_row['discover'] and page_id not in found:
+                        if not last_ver and site_row['discover'] and page_id not in found and not row['typed']:
                             # A dead link the site no longer has: nothing stored, nothing to watch.
                             db.forget_page(page_id)
                     else:
@@ -660,7 +662,7 @@ class SiteWatcher:
                 validators = (None, None)
             counts['fetched'] += 1
             h = utils.hash_text(text)
-            images = utils.extract_image_urls(html, final_url)
+            images = utils.extract_image_urls(html, final_url, site_row['css_selector'])
             last_ver = db.latest_page_version(page_id)
             # Patterns only decide what counts as a change; the stored text stays
             # whole. Both sides are filtered, so editing the patterns is no change.
