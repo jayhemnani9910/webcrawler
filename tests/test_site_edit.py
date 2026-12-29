@@ -36,3 +36,12 @@ def test_a_broken_ignore_pattern_is_refused():
     assert '<script>' not in r.get_data(as_text=True)
     row = _row(site_id)
     assert row['ignore_patterns'] is None and row['active'] == 1
+
+
+def test_css_selector_is_checked_and_saved():
+    site_id = _site('https://selector-form.example')
+    client = app.test_client()
+    assert client.post('/site/%d/edit' % site_id, data={'css_selector': ' #price '}).status_code == 302
+    assert _row(site_id)['css_selector'] == '#price'
+    assert client.post('/site/%d/edit' % site_id, data={'css_selector': 'div['}).status_code == 400
+    assert _row(site_id)['css_selector'] == '#price'

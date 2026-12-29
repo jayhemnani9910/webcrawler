@@ -196,12 +196,13 @@ class SiteWatcher:
         conn.close()
         return row['user_agent'] if row and row['user_agent'] else None
 
-    def add_site(self, url, user_agent=None, only_page=False):
+    def add_site(self, url, user_agent=None, only_page=False, css_selector=None):
         """Start watching a site, or with only_page just that one page. Raises
-        ValueError when url is not a web address."""
+        ValueError when url is not a web address or css_selector not a selector."""
+        css_selector = utils.check_selector(css_selector)
         url = utils.clean_site_url(url)
         root = utils.normalize_root(url)
-        site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page)
+        site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page, css_selector=css_selector)
         logger.info('Added site %s as id=%s', url if only_page else root, site_id)
         if only_page:
             db.upsert_page(site_id, url, utils.normalize_url(url, urlparse(root).netloc))
@@ -413,7 +414,9 @@ class SiteWatcher:
                             'empty or over 5 MB' if status == 200 else status or 'no answer'))
                     continue
             try:
-                if not site_row['whole_page']:
+                if site_row['css_selector'] and not plain:
+                    text = utils.extract_page_text(html, site_row['css_selector'])
+                elif not site_row['whole_page']:
                     text = utils.extract_readable_text(html)
                 elif plain:
                     text = '\n'.join(line.strip() for line in html.splitlines() if line.strip())
@@ -429,7 +432,7 @@ class SiteWatcher:
                 # answer looked like all the text being removed and then added again.
                 logger.info('No text found on %s, nothing stored', url)
                 counts['unreadable'] += 1
-                db.set_page_status(page_id, 'no text')
+                db.set_page_status(page_id, 'no text in the watched part' if site_row['css_selector'] else 'no text')
                 continue
             counts['fetched'] += 1
             h = utils.hash_text(text)

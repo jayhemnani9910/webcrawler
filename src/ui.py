@@ -97,6 +97,8 @@ EDIT_TMPL = _page('Edit site', '''
     <option value="0" {% if not site.whole_page %}selected{% endif %}>Main article only</option>
   </select></label><br>
   <small>Main article only skips sidebars and footers, but can also skip tables and short boxes. Switching stores a new version of each page once.</small><br>
+  <label>Only this part of the page (CSS selector): <input type="text" name="css_selector" value="{{site.css_selector or ''}}" placeholder="#price, .opening-hours"></label><br>
+  <small>Leave empty for the text chosen above. A page without a match says so on the site page and stores nothing.</small><br>
   <label>Ignore when comparing (one regular expression per line):<br>
   <textarea name="ignore_patterns" rows="5" placeholder="Last updated: .*&#10;\\d+ views">{{site.ignore_patterns or ''}}</textarea></label><br>
   <small>Matching text is left out when a page is checked for changes, so dates and counters do not count. Stored versions keep the full text.</small><br>
@@ -213,9 +215,14 @@ def site_edit(site_id):
     except ValueError as e:
       conn.close()
       return 'Not a valid regular expression: %s' % escape(str(e)), 400
+    try:
+      css_selector = utils.check_selector(request.form.get('css_selector', site['css_selector']))
+    except ValueError as e:
+      conn.close()
+      return 'Not a valid CSS selector: %s' % escape(str(e)), 400
     whole_page = 1 if request.form.get('whole_page', str(site['whole_page'])) == '1' else 0
-    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, ignore_patterns=? WHERE id=?',
-                (active, user_agent, crawl_delay, whole_page, (ignore_patterns or '').strip() or None, site_id))
+    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, css_selector=?, ignore_patterns=? WHERE id=?',
+                (active, user_agent, crawl_delay, whole_page, css_selector, (ignore_patterns or '').strip() or None, site_id))
     conn.commit()
     conn.close()
     return redirect(url_for('site_view', site_id=site_id))

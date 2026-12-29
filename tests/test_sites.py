@@ -237,3 +237,23 @@ def test_the_homepage_is_fetched_once_per_crawl(web, monkeypatch):
     monkeypatch.setattr(crawler, 'http_get', lambda url, **k: seen.append(url) or real(url, **k))
     crawler.SiteWatcher().run_cycle()
     assert seen == [root] and len(_all('SELECT * FROM PageVersions')) == 1
+
+
+def test_only_the_selected_part_is_watched(web, monkeypatch):
+    page = 'https://box.example/lamp'
+    html = '<html><body><p>Ad %s</p><div id="price">$%s</div></body></html>'
+    web[page] = (200, html % ('one', 40))
+    _cli(monkeypatch, 'add-site', page, '--only-page', '--selector', '#price')
+    crawler.SiteWatcher().run_cycle()
+    web[page] = (200, html % ('two', 40))
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT content_text FROM PageVersions') == [('$40',)]
+    web[page] = (200, html % ('two', 35))
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT added_text, removed_text FROM Changes') == [('$35', '$40')]
+    web[page] = (200, '<p>Redesigned</p>')
+    crawler.SiteWatcher().run_cycle()
+    assert _all('SELECT status FROM Pages') == [('no text in the watched part',)]
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, 'add-site', 'https://box.example/x', '--selector', 'div[')
+    assert len(_all('SELECT id FROM Sites')) == 1

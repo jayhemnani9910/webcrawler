@@ -36,6 +36,7 @@ def main():
     addp.add_argument('url')
     addp.add_argument('--agent', help='Override user-agent for this site')
     addp.add_argument('--only-page', action='store_true', help='watch just this page, not the whole site')
+    addp.add_argument('--selector', help='watch only the parts of a page this CSS selector matches, e.g. "#price"')
     rmp = sub.add_parser('remove-site', help='delete a site and everything stored for it')
     rmp.add_argument('site_id', type=int)
     rmp.add_argument('--yes', action='store_true', help='do not ask first')
@@ -61,7 +62,7 @@ def main():
     sw = SiteWatcher()
     if args.cmd == 'add-site':
         try:
-            sid = sw.add_site(args.url, user_agent=args.agent, only_page=args.only_page)
+            sid = sw.add_site(args.url, user_agent=args.agent, only_page=args.only_page, css_selector=args.selector)
         except ValueError as e:
             sys.exit(f'add-site: {e}')
         print('site id', sid)

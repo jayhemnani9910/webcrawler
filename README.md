@@ -17,6 +17,7 @@ In the GIF I crawled a three-page test site on localhost, changed a price on the
 ```bash
 python -m src.main add-site https://example.com   # find pages from the sitemap and homepage links
 python -m src.main add-site https://example.com/pricing --only-page   # watch just this page
+python -m src.main add-site https://example.com/lamp --only-page --selector '#price'   # just one box on it
 python -m src.main run                            # crawl now, then every 2 hours (Ctrl-C to stop)
 python -m src.main run --once                     # crawl one time and exit, for cron or a timer
 python -m src.main status                         # sites, page counts, last crawl, and pages that could not be read
@@ -62,7 +63,7 @@ The web UI has no login, so compose publishes it on 127.0.0.1 only.
 |-------|--------------|
 | `/` | Watched sites with page counts and last crawl time |
 | `/site/<id>` | Pages of a site and how many versions each has |
-| `/site/<id>/edit` | Turn a site on or off, set its user agent, crawl delay, text mode and ignore patterns |
+| `/site/<id>/edit` | Turn a site on or off, set its user agent, crawl delay, text to watch and ignore patterns |
 | `/search` | Search with site and month facets, paginated; each hit names its page and links to the stored version |
 | `/page/<id>` | A page's stored versions, newest first |
 | `/version/<id>` | One stored version of a page, with links to the older and newer one |

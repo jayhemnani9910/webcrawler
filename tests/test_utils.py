@@ -33,3 +33,10 @@ def test_page_text_has_one_line_per_block():
 
 def test_page_text_of_an_empty_shell_is_empty():
     assert utils.extract_page_text('<html><body><div id="root"></div><script>x</script></body></html>') == ''
+
+
+def test_selector_keeps_only_the_matched_parts():
+    html = '<div class="box">Price <b>$4</b><p class="box">per loaf</p></div><nav id="n">Menu</nav><div class="box">Open</div><p>Ad</p>'
+    assert utils.extract_page_text(html, '.box').splitlines() == ['Price $4', 'per loaf', 'Open']
+    assert utils.extract_page_text(html, '#n') == 'Menu'
+    assert utils.extract_page_text(html, '#none') == ''

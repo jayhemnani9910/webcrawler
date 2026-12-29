@@ -2,6 +2,7 @@ import difflib
 import re
 from urllib.parse import urldefrag, urlparse, urljoin, urlunparse, parse_qsl, urlencode
 import hashlib
+import soupsieve
 from bs4 import BeautifulSoup, NavigableString, Tag
 from readability import Document
 
@@ -67,15 +68,38 @@ BLOCK_TAGS = {'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd'
 UNSEEN_TAGS = {'head', 'script', 'style', 'noscript', 'template', 'svg', 'nav'}
 
 
-def extract_page_text(html: str) -> str:
+def check_selector(selector: str):
+    """A CSS selector trimmed, None when blank. Raises ValueError when it is not one."""
+    selector = (selector or '').strip()
+    if not selector:
+        return None
+    try:
+        soupsieve.compile(selector)
+    except soupsieve.SelectorSyntaxError as e:
+        raise ValueError('%s: %s' % (selector, str(e).splitlines()[0])) from e
+    return selector
+
+
+def extract_page_text(html: str, selector: str = None) -> str:
     """All the text a visitor sees, menus aside, one line per block or table row.
+    With a CSS selector, only the text inside the elements it matches.
 
     extract_readable_text keeps only the main article and can drop a price table
     or an opening-hours box whole, so a change there was never noticed."""
     out = []
     # A stack, not recursion: broken pages nest deeper than Python allows. Strings
     # on it are separators to write once the tag before them is done.
-    stack = [(BeautifulSoup(html, 'lxml'), False)]
+    soup = BeautifulSoup(html, 'lxml')
+    stack = [(soup, False)]
+    if selector:
+        matches = soup.select(selector)
+        ids = {id(m) for m in matches}
+        stack = []
+        for m in reversed(matches):
+            # A match inside another match is already part of its text.
+            if not any(id(parent) in ids for parent in m.parents):
+                stack.append(('\n', False))
+                stack.extend((child, False) for child in reversed(m.contents))
     while stack:
         node, in_pre = stack.pop()
         if type(node) is NavigableString:
