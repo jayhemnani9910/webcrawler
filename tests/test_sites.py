@@ -1405,6 +1405,20 @@ def test_a_long_list_in_a_new_order_shows_where():
     assert utils.compute_diff('\n'.join(rows), '\n'.join(rows[::-1])) == ('row 2499', 'row 0')
 
 
+@pytest.mark.parametrize('first, second', [('', 'www.'), ('www.', '')])
+def test_a_site_with_a_login_is_one_site_with_and_without_www(web, first, second):
+    names = ['https://u:p@%slogin.example' % w for w in (first, second)]
+    for name in names:
+        web[name] = (200, _html('Home'))
+    sw = crawler.SiteWatcher()
+    sw.add_site(names[0])  # answers nothing yet, say it only redirects
+    sw.add_site(names[1])
+    assert _all('SELECT normalized_root FROM Sites') == [(names[1],)]
+    sw.run_cycle()
+    sw.add_site(names[0])  # read by now, so it keeps its name
+    assert _all('SELECT normalized_root FROM Sites') == [(names[1],)]
+
+
 def test_a_bare_www_name_replaces_one_that_never_answered(web):
     sw = crawler.SiteWatcher()
     assert sw.add_site('w3.example') == sw.add_site('www.w3.example')
