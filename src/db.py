@@ -245,6 +245,9 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page ON PageVersions(page_id, archived_at)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page_id ON PageVersions(page_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pages_site ON Pages(site_id)")
+    # Without these, each version remove_site deletes read all of Changes: minutes, locked.
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_changes_old ON Changes(page_version_old_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_changes_new ON Changes(page_version_new_id)")
     # Webhook calls that failed, waiting for the next crawl.
     cur.execute("CREATE TABLE IF NOT EXISTS WebhookQueue (id INTEGER PRIMARY KEY, body TEXT, queued_at TEXT)")
     # crisis status table for emergency mode

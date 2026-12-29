@@ -1398,6 +1398,8 @@ def test_only_misread_letters_count_as_misread():
     assert utils.was_misread('Caf\u00c3\u00a9, \u00c2\u00a35', 'Café, £5')
     assert not utils.was_misread('Открыто в субботу', 'Открыто в воскресенье')
     assert not utils.was_misread('Нет в наличии, 100', 'Есть, 100')
+    assert not utils.was_misread('Есть очень много, 100', 'Есть, 100')
+    assert utils.was_misread('Caf\u00c3\u00a9 \u00c2\u00a35 / Next →', 'Café £5 / Next →')
     assert utils.was_misread('Есть, 100'.encode().decode('latin-1'), 'Есть, 100')
     assert not utils.was_misread('Café', 'Cafè') and not utils.was_misread('Café Â£5', 'Cafés £5')
 
@@ -1545,3 +1547,35 @@ def test_a_broken_backup_is_not_called_complete(tmp_path, check, last, code):
     done = subprocess.run(['bash', 'scripts/backup_db.sh'], env=env, capture_output=True, text=True)
     assert done.returncode == code and ('complete' in done.stdout) == (code == 0)
     assert len(list((tmp_path / 'b').iterdir())) == 1 - code
+
+
+def test_removing_a_site_does_not_read_all_changes_again_and_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'i.db')
+    db.init_db()
+    conn = db.get_conn()
+    for column in ('page_version_old_id', 'page_version_new_id'):
+        plan = conn.execute('EXPLAIN QUERY PLAN SELECT 1 FROM Changes WHERE %s=?' % column, (1,)).fetchone()['detail']
+        assert 'USING' in plan and 'INDEX' in plan, plan
+    conn.close()
+
+
+def test_run_goes_on_every_two_hours(monkeypatch):
+    now, starts = [1000.0], []
+
+    def cycle(self):
+        starts.append(now[0])
+        now[0] += 600
+        if len(starts) == 1:
+            raise OSError('disk full')
+        if len(starts) == 3:
+            now[0] -= 86400  # the clock is set back
+        if len(starts) == 4:
+            raise KeyboardInterrupt
+        return False
+    monkeypatch.setattr(crawler.SiteWatcher, 'run_cycle', cycle)
+    monkeypatch.setattr(main_module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(main_module.time, 'sleep', lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(sys, 'argv', ['x', 'run'])
+    with pytest.raises(KeyboardInterrupt):
+        main_module.main()
+    assert [b - a for a, b in zip(starts, starts[1:3])] == [7200, 7200] and starts[3] == starts[2] + 600 - 86400

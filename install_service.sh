@@ -25,7 +25,7 @@ PYTHON="$BASEDIR/.venv/bin/python"
 [ -x "$PYTHON" ] || PYTHON="$(command -v python3)"
 # Try it as the service user: a checkout in a private home directory, or missing
 # packages, would otherwise only show up as a failed unit in the journal.
-if ! (cd "$BASEDIR" && runuser -u website-watcher -- "$PYTHON" -B -c 'import src.db, src.ui, src.crawler, apscheduler'); then
+if ! (cd "$BASEDIR" && runuser -u website-watcher -- "$PYTHON" -B -c 'import src.db, src.ui, src.crawler'); then
   echo "User website-watcher cannot run $PYTHON in $BASEDIR." >&2
   echo "Put the checkout somewhere it can read (for example /opt) and install requirements.txt there." >&2
   exit 1

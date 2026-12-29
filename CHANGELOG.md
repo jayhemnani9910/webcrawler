@@ -31,6 +31,7 @@ There are no tagged releases yet.
 - Per-site ignore patterns: matching text does not count as a change.
 
 ### Changed
+- APScheduler dropped: `run` waits by itself, and Ctrl-C ends a crawl at once.
 - **Before upgrading a Docker setup:** the signing key used to live inside the container and is lost with it, and then older versions no longer verify. Copy it out first with `docker compose cp watcher:/app/keys ./old-keys`. After the upgrade put it back: `docker compose cp ./old-keys/. watcher:/var/lib/website-watcher/keys/`, then `docker compose exec -u root watcher chown -R watcher /var/lib/website-watcher/keys` and `docker compose restart`.
 - Upgrading an old database merges two entries for one site (`https://a.com` and `https://a.com/menu`): the first gets the pages and versions of the second, which is turned off. Left alone, every change would be reported twice.
 - New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.
@@ -48,7 +49,7 @@ There are no tagged releases yet.
 - HTTP bodies are streamed and capped at 5 MB; 429 and 502 to 504 are retried, honoring Retry-After up to 60 seconds.
 - Non-HTML responses are not saved as versions.
 - Crawls without ArchiveBox installed no longer wait on it (about 50 s to 7 s on the test site).
-- pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped; APScheduler pinned below 4.
+- pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped.
 
 ### Fixed
 - A change or gone page found just before a crash or restart still reaches the webhook, and a few events it always refuses no longer hold up the rest.

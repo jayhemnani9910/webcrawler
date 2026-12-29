@@ -730,8 +730,8 @@ class SiteWatcher:
                 witness, proof_path = anchor_hash(chain)
                 with db.writing() as conn:
                     conn.execute('UPDATE PageVersions SET witness_tx_id=?, proof_path=?, proof_verified=? WHERE id=?', (witness, proof_path, 0, new_vid))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning('No proof of time for version %s of %s: %s', new_vid, url, e)
             # try to store archive provenance (best-effort)
             try:
                 if archive_entry:

@@ -24,7 +24,7 @@ def test_run_once_crawls_one_time_and_returns(monkeypatch, capsys):
     had nothing left to do."""
     calls = []
     monkeypatch.setattr(main_module.SiteWatcher, 'run_cycle', lambda self: calls.append(1))
-    monkeypatch.setattr(main_module, 'BlockingScheduler', lambda: pytest.fail('--once must not start the scheduler'))
+    monkeypatch.setattr(main_module, 'wait_until', lambda due: pytest.fail('--once must not wait for another cycle'))
     monkeypatch.setattr(sys, 'argv', ['main', 'run', '--once'])
     main_module.main()
     assert calls == [1]
