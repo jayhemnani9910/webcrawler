@@ -1993,6 +1993,8 @@ def test_pages_that_are_always_refused_do_not_keep_the_others_from_being_read(we
 def test_an_ignored_word_inside_a_line_may_come_and_go():
     new = [re.compile('NEW')]
     assert utils.drop_ignored('Oak table NEW £50', new) == utils.drop_ignored('Oak table £50', new) == 'Oak table £50'
+    assert utils.drop_ignored('a NEW NEW b', new) == 'a b' and utils.drop_ignored('a  b NEW\tc', new) == 'a  b c'
+    assert utils.drop_ignored('A\tB', new) != utils.drop_ignored('A B', new)  # nothing ignored here
 
 
 def test_the_signed_time_is_when_the_text_was_read(web, monkeypatch):

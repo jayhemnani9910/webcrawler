@@ -225,9 +225,10 @@ def drop_ignored(text: str, compiled: list) -> str:
     # Not in endless lines: "\d+ views" took a minute on 200,000 digits in one.
     parts = re.split(r'^(.{%d,})$' % (MAX_IGNORE_LINE + 1), text, flags=re.MULTILINE)
     for rx in compiled:
-        parts[::2] = [rx.sub('', part) for part in parts[::2]]
+        # Each match leaves a mark first, to close the gap between the spaces around it.
+        parts[::2] = [re.sub('([ \t\xa0])(?:\0+[ \t\xa0]+)+', r'\1', rx.sub('\0', part)).replace('\0', '') for part in parts[::2]]
     text = ''.join(parts)
-    return '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
+    return '\n'.join(line.strip() for line in text.splitlines() if line.strip())
 
 
 def hash_text(text: str) -> str:
