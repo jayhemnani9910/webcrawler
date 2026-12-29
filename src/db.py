@@ -409,11 +409,10 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
         row = None
         if discover:
             # "https://a.com", "https://a.com/", "http://a.com" and "https://www.a.com" are one site.
-            login, at, host = normalized_root.partition('://')[2].rpartition('@')
-            host = host.removeprefix('www.')
+            host = normalized_root.partition('://')[2].removeprefix('www.')
             row = cur.execute("SELECT id, normalized_root FROM Sites WHERE discover=1 AND normalized_root IN (?, ?, ?, ?)"
                               " ORDER BY active DESC, normalized_root=? DESC, id",
-                              (*(s + login + at + w + host for s in ('https://', 'http://') for w in ('', 'www.')), normalized_root)).fetchone()
+                              (*(s + w + host for s in ('https://', 'http://') for w in ('', 'www.')), normalized_root)).fetchone()
         if row is None:
             twin = root_url.replace('http', 'https', 1) if root_url.startswith('http:') else root_url.replace('https', 'http', 1)
             row = cur.execute("SELECT id, discover, normalized_root FROM Sites WHERE root_url IN (?, ?) ORDER BY root_url=? DESC",
