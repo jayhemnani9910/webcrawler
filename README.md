@@ -28,7 +28,7 @@ python -m src.main remove-site 1                  # delete site 1 and everything
 python -m src.main web                            # web UI on http://127.0.0.1:1212
 ```
 
-A site behind a password box can be added as `https://user:password@host`. That address is stored and shown as typed: in the database, the log, the web UI and webhooks.
+A site behind a password box can be added as `https://user:password@host`. That address is stored and shown as typed: in the database, the log, the web UI and webhooks. The password is also sent to the same address with or without `www.`, and to no other.
 
 Data goes to `watcher.db` in the repo root. Set `WPS_DB_PATH` to put it somewhere else. `.env.example` lists every variable the code reads.
 
@@ -111,11 +111,10 @@ A public site cannot send the crawler, or a page in its browser, into your own n
 
 `scripts/backup_db.sh` writes a gzipped SQL dump of the database to `backups/`. Keep a copy of the `keys/` folder too, in a safe place: without it `verify` fails for everything in a restored database.
 
-To restore, first put `keys/` back. `watcher.db` must not exist yet, and any command of the tool creates an empty one, so do this before running one:
+To restore, first put `keys/` back. The database file must not exist yet, and any command of the tool creates an empty one, so do this before running one. With `WPS_DB_PATH` set, write that path instead of `watcher.db`:
 
 ```bash
-gunzip -c backups/watcher.db.<time>.sql.gz | sqlite3 watcher.db
-python -m src.main verify
+gunzip -c backups/watcher.db.<time>.sql.gz > restore.sql && sqlite3 watcher.db < restore.sql && python -m src.main verify
 ```
 
 ## Tests
