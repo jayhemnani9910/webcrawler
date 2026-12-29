@@ -163,10 +163,11 @@ def extract_page_text(html: str, selector: str = None, mark_hidden: bool = True)
             hidden_from = len(out)
         elif node is None:
             text = ''.join(out[hidden_from:])
-            if text.strip():
-                start = len(text) - len(text.lstrip())
-                end = len(text.rstrip())
-                out[hidden_from:] = [text[:start], '[hidden: ', text[start:end], ']', text[end:]]
+            # Line by line, so that an ignore pattern can match a line of it.
+            out[hidden_from:] = [re.sub(r'\S.*\S|\S', lambda m: '[hidden: %s]' % m[0], line) + '\n'
+                                 for line in text.splitlines()]
+            if out[hidden_from:] and not text.endswith('\n'):
+                out[-1] = out[-1][:-1]
             hidden_from = None
         elif type(node) is NavigableString:
             # Line breaks in the source are only spaces on screen, except in <pre>.
@@ -209,8 +210,13 @@ def drop_ignored(text: str, compiled: list) -> str:
     left blank go too, so an ignored line that comes and goes is no change."""
     if not compiled:
         return text
-    for rx in compiled:
-        text = rx.sub('', text)
+    def cut(text):
+        for rx in compiled:
+            text = rx.sub('', text)
+        return text
+    # First what is inside a mark: "^We use cookies" has to match when hidden too.
+    text = re.sub(r'^\[hidden: (.*)\]$', lambda m: '[hidden: %s]' % cut(m[1]), text, flags=re.MULTILINE)
+    text = cut(text)
     # A cookie bar that is ignored must not leave its mark behind.
     text = re.sub(r'\[hidden:\s*(\]|$)', '', text, flags=re.MULTILINE)
     return '\n'.join(line.strip() for line in text.splitlines() if line.strip())

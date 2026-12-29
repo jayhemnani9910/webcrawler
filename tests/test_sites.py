@@ -1091,7 +1091,7 @@ def test_hidden_text_is_marked():
     assert text('<b>$10</b> <b hidden>$20</b>') == '$10 [hidden: $20]'
     assert text('<b style="color:red; Display: none">$10</b> <b>$20</b>') == '[hidden: $10] $20'
     # A closed tab: what is in it is still watched.
-    assert text('<h1>Fees</h1><div style="display:none"><p>a</p><p hidden>$5</p></div><p>end</p>') == 'Fees\n[hidden: a\n$5]\nend'
+    assert text('<h1>Fees</h1><div style="display:none"><p>a</p><p hidden>$5</p></div><p>end</p>') == 'Fees\n[hidden: a]\n[hidden: $5]\nend'
     assert text('<p>x</p><div hidden><input> </div><p>y</p>') == 'x\ny'
     stock = '<p class="s"%s>Sold out</p><p class="s"%s>In stock</p>'
     assert text(stock % (' hidden', ''), '.s') == '[hidden: Sold out]\nIn stock'
@@ -1105,6 +1105,10 @@ def test_ignored_text_may_hide_and_show():
         '', '<div>We use cookies here</div>', '<div hidden>We use cookies here</div>', '<p hidden>7 people viewing</p>',
         '<p>9 people viewing</p>')}
     assert seen == {'Price'}
+    for patterns in ('^We use cookies.*\n^Accept$', '.*cookies.*\nAccept'):
+        ignore = utils.compile_ignore_patterns(patterns)
+        assert {utils.drop_ignored(utils.extract_page_text('<p>Price</p><div%s><p>We use cookies.</p><button>Accept</button></div>' % h),
+                                   ignore) for h in ('', ' hidden')} == {'Price'}
 
 
 def test_in_a_browser_hidden_text_is_marked_only_with_a_selector(web, monkeypatch):
@@ -1290,3 +1294,20 @@ def test_changes_of_an_unknown_site(monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['main', 'changes', '--site', '99999'])
     with pytest.raises(SystemExit, match='no site with id 99999'):
         main_module.main()
+
+
+def test_a_bare_name_keeps_http(web):
+    web['http://nas.example'] = (200, _html('Home'))
+    sw = crawler.SiteWatcher()
+    assert sw.add_site('http://nas.example') == sw.add_site('nas.example', css_selector='p')
+    assert _all('SELECT root_url, css_selector FROM Sites') == [('http://nas.example', 'p')]
+
+
+def test_watches_on_one_slow_host_let_other_hosts_go_first(web, monkeypatch):
+    order = []
+    monkeypatch.setattr(crawler.SiteWatcher, 'crawl_site', lambda self, row: order.append(row['root_url']))
+    sw = crawler.SiteWatcher()
+    for url in ('https://slow.example/1', 'https://www.slow.example/2', 'https://slow.example/3', 'https://b.example/1', 'https://b.example/2'):
+        sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    assert [u[-1] for u in order] == ['1', '1', '2', '2', '3']

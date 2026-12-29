@@ -375,7 +375,9 @@ def is_site(site_id):
     return known is not None
 
 
-def add_site(root_url, normalized_root, user_agent=None, discover=True, css_selector=None, use_browser=False):
+def add_site(root_url, normalized_root, user_agent=None, discover=True, css_selector=None, use_browser=False, replace=True):
+    """The id of the site, a new one or the one already watched. With replace, an
+    address that was never read gives way to this one."""
     conn = get_conn()
     try:
         cur = conn.cursor()
@@ -395,7 +397,7 @@ def add_site(root_url, normalized_root, user_agent=None, discover=True, css_sele
                     root_url, row['id'], 'the whole site' if row['discover'] else 'only that page'))
         if row:
             site_id = row['id']
-            if row['normalized_root'] != normalized_root and not (
+            if replace and row['normalized_root'] != normalized_root and not (
                     cur.execute("SELECT 1 FROM PageVersions WHERE site_id=?", (site_id,)).fetchone()
                     or cur.execute("SELECT 1 FROM Sites WHERE root_url=?", (root_url,)).fetchone()):
                 # Nothing was ever read there: the first address was the wrong one, say

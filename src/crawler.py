@@ -5,6 +5,7 @@ import zlib
 from urllib.parse import urlparse, urljoin, urldefrag
 from bs4 import BeautifulSoup
 import time
+from collections import Counter
 from datetime import datetime, timezone
 import json
 import os
@@ -324,7 +325,8 @@ class SiteWatcher:
         conn = db.get_conn()
         before = {r['id']: r for r in conn.execute('SELECT * FROM Sites').fetchall()}
         conn.close()
-        site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page, css_selector=css_selector, use_browser=use_browser)
+        site_id = db.add_site(url, root, user_agent=user_agent, discover=not only_page, css_selector=css_selector, use_browser=use_browser,
+                              replace='://' in typed)  # a bare name says nothing about http or https
         old = before.get(site_id)
         if old and css_selector and old['css_selector'] and old['css_selector'] != css_selector:
             self.notes.append('it was already watched with the selector %s; that is now %s. To watch both, use "%s, %s"' % (
@@ -727,7 +729,14 @@ class SiteWatcher:
     def _crawl_active_sites(self):
         conn = db.get_conn()
         cur = conn.cursor()
-        ids = [r['id'] for r in cur.execute("SELECT id FROM Sites WHERE active=1").fetchall()]
+        # The first site of every host, then the second ones: ten watches on one slow
+        # host, each waiting for the one before, held up all others.
+        ids, turns = [], Counter()
+        for r in cur.execute("SELECT id, normalized_root FROM Sites WHERE active=1").fetchall():
+            host = urlparse(r['normalized_root'] or '').netloc.removeprefix('www.')
+            ids.append((turns[host], r['id']))
+            turns[host] += 1
+        ids = [site_id for _, site_id in sorted(ids)]
         for site_id in ids:
             # Read when its turn comes: it may have been edited or removed by then.
             s = cur.execute("SELECT * FROM Sites WHERE id=? AND active=1", (site_id,)).fetchone()
