@@ -1029,26 +1029,31 @@ def test_output_cut_short_by_head_is_no_error(web):
 
 @pytest.mark.parametrize('before, after', [('/about/', '/about'), ('/about', '/about/')])
 @pytest.mark.parametrize('dead_link_stays', [False, True])
-def test_a_page_that_only_loses_or_gains_its_last_slash_is_not_lost(web, monkeypatch, before, after, dead_link_stays):
+@pytest.mark.parametrize('redirects', [False, True])
+def test_a_page_that_only_loses_or_gains_its_last_slash_is_not_lost(web, monkeypatch, before, after, dead_link_stays, redirects):
     base = 'https://rebuilt.example'
     events = []
     monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hook.example')
-    monkeypatch.setattr(crawler, '_post_webhook', lambda event, **kw: events.append(event['event']) or True)
+    monkeypatch.setattr(crawler, '_post_webhook', lambda event, **kw: 'about' in event['page_url'] and events.append(event['event']) or True)
     web[base] = (200, 'Home <a href="%s">About</a>' % before)
     web[base + before] = (200, 'Open 9 to 5')
     sw = crawler.SiteWatcher()
     sw.add_site(base)
     sw.run_cycle()
     del web[base + before]
+    if redirects:
+        web[base + before] = (200, 'Home', base)
     web[base] = (200, 'Home <a href="%s">About</a>' % after + ('<a href="%s">About</a>' % before if dead_link_stays else ''))
     web[base + after] = (200, 'Open 9 to 5')
     for _ in range(3):
         sw.run_cycle()
     web[base + after] = (200, 'Open 9 to 6')
     sw.run_cycle()
-    assert ('Open 9 to 6', 'Open 9 to 5') in _all('SELECT added_text, removed_text FROM Changes')
-    assert events.count('gone') <= 1
+    assert _all("SELECT c.added_text, c.removed_text FROM Changes c JOIN PageVersions v ON v.id=c.page_version_new_id JOIN Pages p ON p.id=v.page_id"
+                " WHERE p.url LIKE '%about%'") == [('Open 9 to 6', 'Open 9 to 5')]
+    assert events == ['changed']
     assert ('archived',) == _all("SELECT status FROM Pages WHERE url LIKE '%about%'")[0]
+    _cli(monkeypatch, 'verify')  # exits when one fails: the signed records hold the address stored first
 
 
 def test_characters_nobody_sees_are_no_change_and_do_not_hide_a_word(web):

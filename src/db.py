@@ -541,21 +541,6 @@ def upsert_page(site_id, url, normalized_url):
     return row[0]
 
 
-def try_other_addresses(site_id, found):
-    """/about and /about/ are one page. When the address stored for it is gone and the
-    site lists another, found[page id], the next request goes there: after a rebuild
-    the page was lost for good."""
-    conn = get_conn()
-    gone = conn.execute("SELECT id, url FROM Pages WHERE site_id=? AND status LIKE 'gone%'", (site_id,)).fetchall()
-    conn.close()
-    for page in gone:
-        scheme = page['url'].partition(':')[0]
-        other = next((u for u in found.get(page['id'], ()) if u != page['url'] and u.partition(':')[0] == scheme), None)
-        if other:
-            with writing() as conn:
-                conn.execute('UPDATE Pages SET url=?, etag=NULL, last_modified=NULL WHERE id=?', (other, page['id']))
-
-
 def set_page_status(page_id, status, event=None, checked=None):
     """Record why a page was not read in this crawl, e.g. 'gone (404)', and queue
     event, if given, for the webhook. A gone page stays gone through a crawl that

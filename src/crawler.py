@@ -537,7 +537,6 @@ class SiteWatcher:
         for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
             found.setdefault(db.upsert_page(site_id, u, norm), []).append(u)
-        db.try_other_addresses(site_id, found)
         # archive pending or previously archived pages
         conn = db.get_conn()
         cur = conn.cursor()
@@ -628,6 +627,17 @@ class SiteWatcher:
                     # It leads to another page than last time, which may well use the same ETag.
                     self._maybe_sleep(host, crawl_delay)
                     status, resp_headers, body = fetch(url)
+                # /about and /about/ are one page. When the address stored for it is gone, or
+                # leads elsewhere, and the site lists the other one, that one is read: after a
+                # rebuild the page was lost for good. The stored one stays, it is signed.
+                other = next((u for u in found.get(page_id, ()) if u.partition(':')[0] == url.partition(':')[0]
+                              and urlparse(u).path != urlparse(url).path), None)
+                if other and self._allowed(page_rules, ua, other) and (status in (404, 410) or status in (200, 304) and self._is_elsewhere(
+                        site_row, row, last_ver, resp_headers.get(FINAL_URL) or url)):
+                    self._maybe_sleep(host, crawl_delay)
+                    answer = fetch(other)
+                    if answer[0] == 200 and answer[2] and is_text_page((answer[1].get('content-type') or 'text/html').lower()) and not self._is_elsewhere(site_row, row, last_ver, answer[1].get(FINAL_URL) or other):
+                        status, resp_headers, body = answer
                 # The signed time: not from before the wait, when nobody had seen this text.
                 archived_at = _now()
                 self._last_request_time[host] = time.time()
