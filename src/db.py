@@ -715,6 +715,7 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
     """Full-text search, best match first. Each row carries page_version_id,
     content_hash, site_id, archived_at, page_id, url and a snippet with the
     matches in <b>."""
+    query_text = utils.INVISIBLE.sub('', query_text)  # as in the stored text
     conn = get_conn()
     conn.create_function('excerpt', 1, lambda text: _excerpt(text, _like_query(query_text)[2]))
     conn.create_function('first_hit', 1, _first_hit)
@@ -737,6 +738,7 @@ def search_page_versions(query_text, limit=10, site_id=None, date_prefix=None, o
 def search_counts(query_text, site_id=None, date_prefix=None):
     """(total, {site_id: n}, {'yyyy-mm': n}) over every match, for the result
     count and the facets; the web UI used to count only the first 200 rows."""
+    query_text = utils.INVISIBLE.sub('', query_text)
     conn = get_conn()
     group = " GROUP BY pv.site_id, ym"
     select = "SELECT pv.site_id, substr(pv.archived_at, 1, 7) AS ym, COUNT(*) AS n"

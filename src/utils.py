@@ -207,7 +207,7 @@ def compile_ignore_patterns(patterns: str) -> list:
     """One regular expression per line; blank lines are skipped. Raises
     ValueError naming the first line that is not a valid expression."""
     compiled = []
-    for line in (patterns or '').splitlines():
+    for line in INVISIBLE.sub('', patterns or '').splitlines():  # as in the text
         line = line.strip()
         if not line:
             continue

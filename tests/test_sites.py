@@ -1091,6 +1091,54 @@ def test_a_misread_letter_that_ends_in_an_unseen_character_is_no_change(web):
     assert _all('SELECT * FROM Changes') == []
 
 
+def test_a_page_read_at_its_other_spelling_is_not_gone_because_of_an_outage(web, monkeypatch):
+    base = 'https://rebuilt.example'
+    waits, listed = [], [base + '/about']
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda *a: list(listed))
+    monkeypatch.setattr(crawler.SiteWatcher, '_maybe_sleep', lambda self, host, delay: waits.append(host))
+    web[base] = (200, 'Home')
+    web[base + '/about'] = (200, 'Open 9 to 5')
+    sw = crawler.SiteWatcher()
+    sw.add_site(base)
+    sw.run_cycle()
+    status = "SELECT status FROM Pages WHERE url LIKE '%about'"
+    web[base + '/about/'] = web.pop(base + '/about')
+    listed[:] = [base + '/about/']
+    sw.run_cycle()
+    listed.clear()  # the sitemap does not answer
+    sw.run_cycle()
+    assert _all(status) == [('archived',)]
+    web[base + '/about/'] = (503, '')
+    waits.clear()
+    sw.run_cycle()
+    assert _all(status) == [('failed (503)',)] and len(waits) == 3  # the homepage and both spellings
+    del web[base + '/about/']
+    sw.run_cycle()
+    assert _all(status) == [('gone (404)',)]
+    waits.clear()
+    sw.run_cycle()
+    assert len(waits) == 2  # a dead page costs one request, not two
+
+
+def test_unseen_characters_in_patterns_search_and_misread_pages(web):
+    url = 'https://shipping.example/a'
+    web[url] = (200, _html('Do&shy;nau 5 €') + '<p>Be&shy;sucher: 7</p>')
+    sw = crawler.SiteWatcher()
+    site = sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    assert len(db.search_page_versions('Do\u00adnau')) == 1 and db.search_counts('Do\u00adnau')[0] == 1
+    conn = db.get_conn()
+    conn.execute("UPDATE PageVersions SET read_as=NULL, read_from=NULL, content_hash='x', content_text=?",
+                 ('Do\u00adnau 5 €\nBe\u00adsucher: 7'.encode().decode('latin-1'),))
+    conn.execute('UPDATE Sites SET ignore_patterns=? WHERE id=?', ('Be\u00adsucher: \\d+', site))
+    conn.commit()
+    conn.close()
+    sw.run_cycle()
+    web[url] = (200, _html('Do&shy;nau 5 €') + '<p>Be&shy;sucher: 8</p>')
+    sw.run_cycle()
+    assert _all('SELECT * FROM Changes') == []
+
+
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
     web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)

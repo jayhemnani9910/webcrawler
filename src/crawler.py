@@ -533,10 +533,11 @@ class SiteWatcher:
         # upsert pages
         if not self._settings_now(site_row):
             return counts
-        found = {}  # page id -> its addresses on the site now
+        found, listed = set(), set()
         for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
-            found.setdefault(db.upsert_page(site_id, u, norm), []).append(u)
+            found.add(db.upsert_page(site_id, u, norm))
+            listed.add(u)
         # archive pending or previously archived pages
         conn = db.get_conn()
         cur = conn.cursor()
@@ -625,19 +626,24 @@ class SiteWatcher:
                 if status == 304 and last_ver and last_ver['read_from'] is not None and (
                         self._read_from(site_row, url, resp_headers) != last_ver['read_from']):
                     # It leads to another page than last time, which may well use the same ETag.
+                    self._last_request_time[host] = time.time()
                     self._maybe_sleep(host, crawl_delay)
                     status, resp_headers, body = fetch(url)
                 # /about and /about/ are one page. When the address stored for it is gone, or
-                # leads elsewhere, and the site lists the other one, that one is read: after a
-                # rebuild the page was lost for good. The stored one stays, it is signed.
-                other = next((u for u in found.get(page_id, ()) if u.partition(':')[0] == url.partition(':')[0]
-                              and urlparse(u).path != urlparse(url).path), None)
-                if other and self._allowed(page_rules, ua, other) and (status in (404, 410) or status in (200, 304) and self._is_elsewhere(
-                        site_row, row, last_ver, resp_headers.get(FINAL_URL) or url)):
+                # leads elsewhere, the other is read: after a rebuild the page was lost for
+                # good. The stored one stays, it is signed. For a page known to be gone only
+                # if the site lists the other, or each dead page cost two requests for ever.
+                p = urlparse(url)
+                other = p._replace(path=p.path[:-1] if p.path.endswith('/') else p.path + '/').geturl()
+                if p.path not in ('', '/') and (other in listed or not self._is_gone(row)) and self._allowed(page_rules, ua, other) and (
+                        status in (404, 410) or status in (200, 304) and self._is_elsewhere(site_row, row, last_ver, resp_headers.get(FINAL_URL) or url)):
+                    self._last_request_time[host] = time.time()
                     self._maybe_sleep(host, crawl_delay)
                     answer = fetch(other)
-                    if answer[0] == 200 and answer[2] and is_text_page((answer[1].get('content-type') or 'text/html').lower()) and not self._is_elsewhere(site_row, row, last_ver, answer[1].get(FINAL_URL) or other):
-                        status, resp_headers, body = answer
+                    kind = (answer[1].get('content-type') or 'text/html').lower()
+                    if answer[0] in (0, 429) or answer[0] >= 500 or answer[0] == 200 and answer[2] and is_text_page(kind) and not self._is_elsewhere(
+                            site_row, row, last_ver, answer[1].get(FINAL_URL) or other):
+                        status, resp_headers, body = answer  # a failed one too: that is not "gone"
                 # The signed time: not from before the wait, when nobody had seen this text.
                 archived_at = _now()
                 self._last_request_time[host] = time.time()
@@ -704,7 +710,8 @@ class SiteWatcher:
                 counts['failed'] += 1
                 db.set_page_status(page_id, 'failed (text extraction)')
                 continue
-            text = utils.without_invisible(text).replace('\0', '')  # the sqlite3 command, and a backup made with it, stop there
+            as_sent = text.replace('\0', '')  # the sqlite3 command, and a backup made with it, stop there
+            text = utils.without_invisible(as_sent)
             if not text:
                 # Mostly pages drawn by JavaScript. Stored as a version, one blank
                 # answer looked like all the text being removed and then added again.
@@ -743,8 +750,8 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
-            # The text as stored: a misread í is an Ã and a soft hyphen.
-            if last_ver and not last_ver['read_as'] and utils.was_misread(utils.drop_ignored(last_ver['content_text'], ignore), new_seen):
+            # With the characters nobody sees: a misread í is an Ã and a soft hyphen.
+            if last_ver and not last_ver['read_as'] and utils.was_misread(utils.drop_ignored(last_ver['content_text'], ignore), utils.drop_ignored(as_sent, ignore)):
                 reread = True  # stored by an older version, which misread some letters
             # Sign the page, time and previous version together with the text's hash.
             record = envelope.build(url, archived_at, h, images, last_ver['content_hash_chain'] if last_ver else None)
