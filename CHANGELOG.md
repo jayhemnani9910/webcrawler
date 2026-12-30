@@ -51,6 +51,8 @@ There are no tagged releases yet.
 - Search pages in SQL, best match first, with totals and facets counted in SQL. `page` and `per_page` are checked.
 - Pages store their own ETag and Last-Modified, so conditional GETs use what the server sent.
 - robots.txt is read again on every crawl; its Crawl-delay is used when larger than the site's.
+- The smallest crawl delay of a site is 1 second, not 0.
+- `watcher_config.json` removed; nothing reads it.
 - HTTP bodies are streamed and capped at 5 MB; 429 and 502 to 504 are retried, honoring Retry-After up to 60 seconds.
 - Non-HTML responses are not saved as versions.
 - Crawls without ArchiveBox installed no longer wait on it (about 50 s to 7 s on the test site).
