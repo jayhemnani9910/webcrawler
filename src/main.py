@@ -22,6 +22,8 @@ handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(name)s %(mes
 root = logging.getLogger()
 root.setLevel(logging.INFO)
 root.addHandler(handler)
+# Its warnings show whole addresses, the secret token of a webhook included.
+logging.getLogger('urllib3').setLevel(logging.ERROR)
 CYCLE_SECONDS = 2 * 3600
 
 

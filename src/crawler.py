@@ -250,10 +250,11 @@ def _post_webhook(change, patience=10):
         r.close()
         asked, answered = urlparse(url), urlparse(r.url) if getattr(r, 'history', None) else None
         if answered and r.request.method != 'POST' and (r.history[0].status_code == 301 or (
-                answered.path.rstrip('/'), answered.query) == (asked.path.rstrip('/'), asked.query)):
+                answered.path.rstrip('/') == asked.path.rstrip('/')
+                and (answered.scheme, answered.hostname, answered.port, answered.path) != (asked.scheme, asked.hostname, asked.port, asked.path))):
             # The hook has moved (https://, a slash at the end), and the redirect made
-            # the POST a GET: the change was lost. A 302 or 303 to some other page
-            # is how a few hooks answer after taking it.
+            # the POST a GET: the change was lost. A 302 or 303 to its own address or
+            # some other page is how a few hooks answer after taking it.
             logger.warning('Webhook %s redirects to %s; set WPS_WEBHOOK_URL to its final address',
                            host, answered.scheme + '://' + answered.netloc.rpartition('@')[2])
             return None

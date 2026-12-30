@@ -998,10 +998,11 @@ def test_a_receiver_that_hangs_up_on_one_event_gets_the_others(receiver):
 
 
 @pytest.mark.parametrize('code', [302, 303])
-def test_a_receiver_that_answers_with_its_receipt_page_has_taken_the_event(receiver, code):
+@pytest.mark.parametrize('to', ['/hook?receipt=1', '/hook'])
+def test_a_receiver_that_answers_with_its_receipt_page_has_taken_the_event(receiver, code, to):
     def answer(handler, event):
         receiver.got.append(event['n'])
-        receiver.redirect(handler, code, '/hook?receipt=1')
+        receiver.redirect(handler, code, to)
     receiver.answer = answer
     for n in (1, 2):
         db.queue_webhook({'n': n, 'page_url': 'x'})
@@ -1010,13 +1011,41 @@ def test_a_receiver_that_answers_with_its_receipt_page_has_taken_the_event(recei
     assert receiver.got == [1, 2] and db.queued_webhooks() == []
 
 
-@pytest.mark.parametrize('code, to', [(301, '/hook/'), (302, '/login?rd=x')])
+@pytest.mark.parametrize('code, to', [(301, '/hook/'), (302, '/hook/?token=a%7Cb'), (302, '/login?rd=x')])
 def test_an_event_that_a_redirect_swallowed_waits_and_no_password_is_logged(receiver, caplog, code, to):
     receiver.answer = lambda handler, event: receiver.redirect(handler, code, 'http://me:S3cret@127.0.0.1:%s%s' % (receiver.port, to))
     db.queue_webhook({'n': 1, 'page_url': 'x'})
     crawler.send_queued_webhooks()
     assert len(db.queued_webhooks()) == 1
     assert 'redirects to' in caplog.text and 'S3cret' not in caplog.text
+
+
+def test_a_broken_header_in_the_answer_puts_no_token_in_the_log(receiver, monkeypatch, caplog):
+    def answer(handler, event):
+        handler.wfile.write(b'HTTP/1.0 200 OK\r\nno header\r\nX-A: b\r\n\r\n')
+    receiver.answer = answer
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://127.0.0.1:%s/hook?token=S3cret' % receiver.port)
+    db.queue_webhook({'n': 1, 'page_url': 'x'})
+    crawler.send_queued_webhooks()
+    assert db.queued_webhooks() == [] and 'S3cret' not in caplog.text
+
+
+def test_an_event_waits_when_the_hook_moved_to_another_port(receiver):
+    """A 302 there makes the POST a GET, which the new address may well answer with 200."""
+    class Moved(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            receiver.redirect(self, 302, 'http://127.0.0.1:%s/hook' % receiver.port)
+
+        def log_message(self, *args):
+            pass
+    server = http.server.HTTPServer(('127.0.0.1', 0), Moved)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    os.environ['WPS_WEBHOOK_URL'] = 'http://127.0.0.1:%s/hook?token=a' % server.server_port  # receiver puts it back
+    db.queue_webhook({'n': 1, 'page_url': 'x'})
+    crawler.send_queued_webhooks()
+    server.shutdown()
+    server.server_close()
+    assert len(db.queued_webhooks()) == 1
 
 
 def test_a_mistyped_webhook_address_does_not_end_the_crawl(web, monkeypatch, capsys):
