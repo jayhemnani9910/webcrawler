@@ -95,7 +95,7 @@ A public site cannot send the crawler into your own network. With `--browser`, a
 - Addresses that differ only after a `;` (`/news;art1`, `/news;art2`) are taken for one page.
 - A picture that is swapped while the text stays the same. New images are listed with the next change of the text.
 - Images that load later (`data-src`) are not listed as new images.
-- A page that redirects to a watched page of the site or to a login counts as gone. One that redirects anywhere else is followed: its change shows the text found there.
+- A page that redirects to a watched page of the site or to a login counts as gone. One that redirects anywhere else is followed: its change shows the text found there. A page that moved to a new address is one page gone and one new: an edit made at the very time the new address first shows up is part of the new page, not a change.
 - That a site moved. Its known pages are followed to a new domain, but new pages there are not found: add the new address. If `http://` stops answering without a redirect to `https://`, the site has to be removed and added again.
 - The character set of a page that names none and is not UTF-8. It is guessed, and on a short page an edit can change the guess: other lines then count as changed too.
 - That a link leads somewhere else on every visit. A wiki added whole (MediaWiki) has "Random page" and "Recent changes" in its menu, which are reported at every crawl: add its articles one by one with `--only-page`.

@@ -1167,6 +1167,91 @@ def test_a_moved_page_is_told_once_after_a_detour(web, meanwhile):
     assert _all("SELECT status FROM Pages WHERE url LIKE '%/prices'") == [('redirects to %s/our-prices' % base,)]
 
 
+@pytest.mark.parametrize('seed', range(20))
+def test_moves_outages_and_slashes(web, monkeypatch, seed):
+    """Whatever moves or fails: an edit is told once, a page is told gone only when it
+    really is, and a stored address keeps its signed history."""
+    base, rnd, events = 'https://moves.example', random.Random(seed), []
+    connect = db.get_conn
+
+    def quick():  # no waiting for the disk
+        conn = connect()
+        conn.execute('PRAGMA synchronous=OFF')
+        return conn
+    monkeypatch.setattr(db, 'get_conn', quick)
+    monkeypatch.setattr(crawler, 'notify_change', events.append)
+    monkeypatch.setenv('WPS_WEBHOOK_URL', 'http://hook.example')
+    monkeypatch.setattr(crawler, '_post_webhook', lambda event, **kw: True)
+    places = ['/a', '/b/', '/c?id=1']  # where each page is now; None: deleted
+    texts, moved, count = ['Text 0', 'Text 1', 'Text 2'], {}, 3
+    links = list(places)
+
+    def serve(path, down=()):
+        """(status, text, where) as a visitor gets it."""
+        if path in down:
+            return 503, '', path
+        if path in places:
+            return 200, texts[places.index(path)], path
+        if path == '/':
+            return 200, 'Home ' + ' '.join('<a href="%s">x</a>' % link for link in links), path
+        return serve(moved[path], down) if path in moved else (404, '', path)
+
+    def crawl(down=(), maintenance=False):
+        web.clear()
+        for path in {'/', '', *links, *moved, *filter(None, places)}:
+            status, text, where = (200, 'Back soon', '/maintenance') if maintenance else serve(path or '/', down)
+            web[base + path] = (status, text, base + where)
+        events.clear()
+        sw.run_cycle()
+        for event in events:
+            path = event['page_url'][len(base):]
+            if event['event'] == 'gone':
+                bare = path.rstrip('/')
+                assert path and not maintenance
+                assert not [place for place in places if place in (bare, bare + '/')], 'it is still there'
+            elif not maintenance:
+                told.append(event['added'])
+
+    told = []
+    sw = crawler.SiteWatcher()
+    sw.add_site(base)
+    crawl()
+    for day in range(12):
+        what, n = rnd.choice(['edit', 'slash', 'slash', 'move', 'delete', 'outage', 'outage', 'maintenance', 'nothing']), rnd.randrange(3)
+        place, down = places[n], ()
+        if place and what in ('slash', 'move') and not (what == 'slash' and '?' in place):
+            new = (place[:-1] if place.endswith('/') else place + '/') if what == 'slash' else '/new%d' % day
+            # The old address is dead, leads to the new one or to the homepage.
+            moved.pop(new, None)
+            target = rnd.choice([None, new, '/'])
+            if target:
+                moved[place] = target
+            places[n] = links[n] = new
+        elif place and what == 'delete' and places.count(None) < 2:
+            places[n] = None
+            if rnd.random() < .5:
+                moved[place] = '/'
+        elif what == 'outage':
+            down = rnd.choice([('/',), tuple(filter(None, places)), ('/', *filter(None, places)), (rnd.choice(links),)])
+        if rnd.random() < .5 or what in ('edit', 'maintenance'):
+            for i in range(3) if what == 'maintenance' else [n]:
+                texts[i], count = 'Text %d' % count, count + 1
+        crawl(down, what == 'maintenance')
+        if rnd.random() < .5:
+            crawl()
+    for _ in range(2):
+        crawl()
+    start = len(told)
+    for i in range(3):
+        texts[i] = 'Last %d' % i
+    crawl()
+    crawl()
+    assert sorted(told[start:]) == ['Last %d' % i for i in range(3) if places[i]]
+    real = [text for text in told if text.startswith('Text')]
+    assert len(real) == len(set(real)), 'told twice'
+    _cli(monkeypatch, 'verify')  # exits when one fails
+
+
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
     web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)

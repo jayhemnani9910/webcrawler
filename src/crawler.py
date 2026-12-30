@@ -533,11 +533,10 @@ class SiteWatcher:
         # upsert pages
         if not self._settings_now(site_row):
             return counts
-        found, listed = set(), set()
+        found = set()
         for u in pages_to_watch(root, candidates):
             norm = utils.normalize_url(u, urlparse(root).netloc)
             found.add(db.upsert_page(site_id, u, norm))
-            listed.add(u)
         # archive pending or previously archived pages
         conn = db.get_conn()
         cur = conn.cursor()
@@ -629,26 +628,32 @@ class SiteWatcher:
                     self._last_request_time[host] = time.time()
                     self._maybe_sleep(host, crawl_delay)
                     status, resp_headers, body = fetch(url)
-                # /about and /about/ are one page. When the address stored for it is gone, or
-                # leads elsewhere, the other is read: after a rebuild the page was lost for
-                # good. The stored one stays, it is signed. For a page known to be gone only
-                # if the site lists the other, or each dead page cost two requests for ever.
+                # /about and /about/ are one page, gone when neither answers with a page of
+                # its own. The address stored stays: it is signed. A page known to be gone is
+                # tried again at the other only while the site links it.
                 p = urlparse(url)
                 other = p._replace(path=p.path[:-1] if p.path.endswith('/') else p.path + '/').geturl()
-                if p.path not in ('', '/') and (other in listed or not self._is_gone(row)) and self._allowed(page_rules, ua, other) and (
-                        status in (404, 410) or status in (200, 304) and self._is_elsewhere(site_row, row, last_ver, resp_headers.get(FINAL_URL) or url)):
+                if (p.path not in ('', '/') and self._left(site_row, row, last_ver, status, resp_headers)
+                        and (page_id in found or not self._is_gone(row)) and self._allowed(page_rules, ua, other)):
                     self._last_request_time[host] = time.time()
                     self._maybe_sleep(host, crawl_delay)
-                    answer = fetch(other)
-                    kind = (answer[1].get('content-type') or 'text/html').lower()
-                    if answer[0] in (0, 429) or answer[0] >= 500 or answer[0] == 200 and answer[2] and is_text_page(kind) and not self._is_elsewhere(
-                            site_row, row, last_ver, answer[1].get(FINAL_URL) or other):
-                        status, resp_headers, body = answer  # a failed one too: that is not "gone"
+                    second = fetch(other)
+                    # An outage there is not "gone" either.
+                    if (second[0] in (0, 200, 429) or second[0] >= 500) and not self._left(site_row, row, last_ver, *second[:2]):
+                        status, resp_headers, body = second
                 # The signed time: not from before the wait, when nobody had seen this text.
                 archived_at = _now()
                 self._last_request_time[host] = time.time()
                 if not self._settings_now(site_row, row):
                     break  # removed meanwhile; its ids may be another site's by now
+            left = self._left(site_row, row, last_ver, status, resp_headers)
+            if left:
+                counts['unreadable'] += 1
+                self._page_gone(row, last_ver, left, archived_at)
+                if status in (404, 410) and not last_ver and site_row['discover'] and page_id not in found and not row['typed']:
+                    # A dead link the site no longer has: nothing stored, nothing to watch.
+                    db.forget_page(page_id)
+                continue
             if status == 200:
                 validators = (resp_headers.get('etag'), resp_headers.get('last-modified'))
             content_type = (resp_headers.get('content-type') or '').lower()
@@ -662,17 +667,9 @@ class SiteWatcher:
             if status == 200 and body:
                 html = body
                 final_url = resp_headers.get(FINAL_URL) or url
-                if self._is_elsewhere(site_row, row, last_ver, final_url):
-                    counts['unreadable'] += 1
-                    self._page_gone(row, last_ver, 'redirects to %s' % final_url, archived_at)
-                    continue
                 plain = content_type.startswith('text/plain')
             elif status == 304:
                 # not modified
-                if self._is_elsewhere(site_row, row, last_ver, resp_headers.get(FINAL_URL) or url):
-                    counts['unreadable'] += 1
-                    self._page_gone(row, last_ver, 'redirects to %s' % resp_headers[FINAL_URL], archived_at)
-                    continue
                 counts['fetched'] += 1
                 if last_ver and last_ver['read_from'] is None:
                     db.set_read(last_ver['id'], last_ver['read_as'], self._read_from(site_row, url, resp_headers))
@@ -680,20 +677,13 @@ class SiteWatcher:
                 continue
             else:
                 logger.info('Fetch failed for %s (status %s), skipping', url, status)
-                if status in (404, 410):
-                    counts['unreadable'] += 1
-                    self._page_gone(row, last_ver, 'gone (%s)' % status, archived_at)
-                    if not last_ver and site_row['discover'] and page_id not in found and not row['typed']:
-                        # A dead link the site no longer has: nothing stored, nothing to watch.
-                        db.forget_page(page_id)
-                else:
-                    counts['failed'] += 1
-                    db.set_page_status(page_id, 'failed (%s)' % (
-                        'empty or over 5 MB' if status == 200 else status or resp_headers.get(FAILURE, 'no answer')),
-                        # Refused as one request too many: next time before the pages read in
-                        # this crawl, or a strict site serves the same ones every time, but
-                        # after those this crawl does not get to.
-                        checked=(begun + timedelta(microseconds=n)).isoformat() if status == 429 else None)
+                counts['failed'] += 1
+                db.set_page_status(page_id, 'failed (%s)' % (
+                    'empty or over 5 MB' if status == 200 else status or resp_headers.get(FAILURE, 'no answer')),
+                    # Refused as one request too many: next time before the pages read in
+                    # this crawl, or a strict site serves the same ones every time, but
+                    # after those this crawl does not get to.
+                    checked=(begun + timedelta(microseconds=n)).isoformat() if status == 429 else None)
                 continue
             try:
                 if site_row['css_selector']:
@@ -885,26 +875,25 @@ class SiteWatcher:
             notify_change(event)
 
     @staticmethod
-    def _is_elsewhere(site_row, page_row, last_ver, final_url):
-        """True when a redirect led to a login form, or a page that used to answer by
-        itself now redirects to another watched page. Its text was stored under the
-        old address: a deleted post "changed" into the homepage, and every later edit
-        there was reported twice. One that always redirected ("/latest", "/" to
-        "/en/") is followed, as is one stored before this was written down."""
+    def _left(site_row, page_row, last_ver, status, resp_headers):
+        """The status of a page that is no longer at its address, or None: it answers 404
+        or 410, leads to a login form, or answered by itself once and now leads to another
+        watched page, where its edits are told. One that always redirected ("/latest",
+        "/" to "/en/") is followed, as is one stored before this was written down."""
+        if status in (404, 410):
+            return 'gone (%s)' % status
         url = page_row['url']
-        if final_url == url:
-            return False
-        if LOGIN_PATH.search(urlparse(final_url).path) and not LOGIN_PATH.search(urlparse(url).path):
-            return True
-        if last_ver and not db.answered_itself(page_row['id']):
-            return False
-        netloc = urlparse(site_row['normalized_root']).netloc
-        if utils.same_address(final_url, url, netloc):
-            return False  # older databases can hold the http:// and https:// of a page as two
-        other = db.find_page(site_row['id'], utils.normalize_url(final_url, netloc))
-        # Whatever that page's status says, it answered just now. Only one that may not
-        # be read is no use as the place to watch this text.
-        return bool(other and other['id'] != page_row['id'] and other['status'] != 'blocked by robots.txt')
+        final_url = resp_headers.get(FINAL_URL) or url
+        if status not in (200, 304) or final_url == url:
+            return None
+        if not LOGIN_PATH.search(urlparse(final_url).path) or LOGIN_PATH.search(urlparse(url).path):
+            netloc = urlparse(site_row['normalized_root']).netloc
+            if last_ver and not db.answered_itself(page_row['id']) or utils.same_address(final_url, url, netloc):
+                return None  # older databases can hold the http:// and https:// of a page as two
+            other = db.find_page(site_row['id'], utils.normalize_url(final_url, netloc))
+            if not other or other['id'] == page_row['id']:
+                return None
+        return 'redirects to %s' % final_url
 
     @staticmethod
     def _without_twins(rows, root):
