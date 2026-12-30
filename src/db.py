@@ -471,7 +471,8 @@ def read_pages_anew(cur, old_site):
 
 def set_read(version_id, read_as, read_from):
     with writing() as conn:
-        conn.execute("UPDATE PageVersions SET read_as=?, read_from=? WHERE id=?", (read_as, read_from, version_id))
+        # Once read at the page's own address stays so, see answered_itself().
+        conn.execute("UPDATE PageVersions SET read_as=?, read_from=CASE WHEN read_from='' THEN '' ELSE ? END WHERE id=?", (read_as, read_from, version_id))
 
 
 def remove_site(site_id, root_url=None):
@@ -539,6 +540,16 @@ def upsert_page(site_id, url, normalized_url):
                      (site_id, url, normalized_url, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()))
         row = conn.execute("SELECT id FROM Pages WHERE site_id=? AND normalized_url=?", (site_id, normalized_url)).fetchone()
     return row[0]
+
+
+def answered_itself(page_id):
+    """True when any version of the page was read at its own address. Not only the last
+    one: a day when every page led to /maintenance made all of them look like
+    pages that always redirect."""
+    conn = get_conn()
+    row = conn.execute("SELECT 1 FROM PageVersions WHERE page_id=? AND read_from='' LIMIT 1", (page_id,)).fetchone()
+    conn.close()
+    return row is not None
 
 
 def set_page_status(page_id, status, event=None, checked=None):

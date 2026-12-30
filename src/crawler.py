@@ -896,7 +896,7 @@ class SiteWatcher:
             return False
         if LOGIN_PATH.search(urlparse(final_url).path) and not LOGIN_PATH.search(urlparse(url).path):
             return True
-        if last_ver and last_ver['read_from'] != '':
+        if last_ver and not db.answered_itself(page_row['id']):
             return False
         netloc = urlparse(site_row['normalized_root']).netloc
         if utils.same_address(final_url, url, netloc):

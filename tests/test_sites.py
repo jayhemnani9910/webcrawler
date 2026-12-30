@@ -1139,6 +1139,34 @@ def test_unseen_characters_in_patterns_search_and_misread_pages(web):
     assert _all('SELECT * FROM Changes') == []
 
 
+@pytest.mark.parametrize('meanwhile', ['maintenance', 'robots'])
+def test_a_moved_page_is_told_once_after_a_detour(web, meanwhile):
+    base = 'https://moved.example'
+    web[base] = (200, 'Home <a href="/prices">P</a>')
+    web[base + '/prices'] = (200, 'Price 5')
+    sw = crawler.SiteWatcher()
+    sw.add_site(base)
+    sw.run_cycle()
+    if meanwhile == 'maintenance':
+        web[base + '/prices'] = (200, 'Back soon', base + '/maintenance')
+        sw.run_cycle()
+    web[base] = (200, 'Home <a href="/our-prices">P</a>')
+    web[base + '/our-prices'] = (200, 'Price 5')
+    web[base + '/prices'] = (200, 'Price 5', base + '/our-prices')
+    if meanwhile == 'robots':
+        web['robots'] = 'User-agent: *\nDisallow: /our-prices'
+        sw.run_cycle()
+        web['robots'] = ''
+    sw.run_cycle()
+    before = len(_all('SELECT id FROM Changes'))
+    for price in (6, 7):
+        web[base + '/our-prices'] = (200, 'Price %s' % price)
+        web[base + '/prices'] = (200, 'Price %s' % price, base + '/our-prices')
+        sw.run_cycle()
+    assert len(_all('SELECT id FROM Changes')) == before + 2
+    assert _all("SELECT status FROM Pages WHERE url LIKE '%/prices'") == [('redirects to %s/our-prices' % base,)]
+
+
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
     web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)
