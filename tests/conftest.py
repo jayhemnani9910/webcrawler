@@ -33,3 +33,10 @@ def test_database(tmp_path_factory):
     db.DB_PATH = tmp_path_factory.mktemp('watcher') / 'watcher.db'
     db.init_db()
     return db.DB_PATH
+
+
+@pytest.fixture(autouse=True)
+def webhook_is_up(monkeypatch):
+    """crawler remembers for the rest of a cycle that the webhook is down."""
+    from src import crawler
+    monkeypatch.setattr(crawler, '_webhook_down', False)

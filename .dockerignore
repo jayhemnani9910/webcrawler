@@ -4,7 +4,12 @@
 keys/
 watcher.db
 watcher.db-journal
+*.crawl-lock
 backups/
+# Named so in README.md and CHANGELOG.md.
+old-keys/
+backup.tgz
+restore.sql
 logs/
 .env
 .env.prod

@@ -1,8 +1,10 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
-from urllib.parse import quote, urlparse
-from . import db
+from urllib.parse import quote
+from . import db, utils
+import hashlib
 import os
+import re
 try:
   from prometheus_client import generate_latest, Counter, CollectorRegistry, CONTENT_TYPE_LATEST
   PROM_AVAILABLE = True
@@ -12,6 +14,23 @@ except Exception:
   PROM_AVAILABLE = False
 
 app = Flask(__name__)
+
+
+@app.after_request
+def refuse_frames(response):
+    """Another website could show the edit page in a frame, unseen, and have the owner
+    click in it."""
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Content-Security-Policy'] = "frame-ancestors 'none'"
+    return response
+
+app.jinja_env.globals['site_name'] = db.site_name
+
+
+@app.errorhandler(OverflowError)
+def id_too_large(e):
+    # An id past SQLite's integer range cannot exist; it raised a 500.
+    return 'Not found', 404
 
 
 def _require_admin():
@@ -30,7 +49,7 @@ def _require_admin():
     if not expected:
         return jsonify({'error': 'admin routes disabled: WPS_ADMIN_TOKEN is not set'}), 503
     supplied = request.headers.get('X-Admin-Token', '')
-    if not _hmac.compare_digest(supplied, expected):
+    if not _hmac.compare_digest(supplied.encode('utf-8'), expected.encode('utf-8')):
         return jsonify({'error': 'unauthorized'}), 401
     return None
 
@@ -48,7 +67,8 @@ def _page(title, body):
   nav { margin-bottom: 1rem; padding-bottom: .5rem; border-bottom: 1px solid #ccc; }
   nav a { margin-right: 1rem; }
   input[type=text], input[name=q] { width: 100%; max-width: 40rem; box-sizing: border-box; }
-  input, button { font: inherit; padding: .25rem .5rem; }
+  textarea { width: 100%; max-width: 40rem; box-sizing: border-box; font-family: ui-monospace, monospace; }
+  input, button, select { font: inherit; padding: .25rem .5rem; }
   li { margin-bottom: .25rem; }
   .facets { display: flex; flex-wrap: wrap; gap: 2rem; }
 </style>
@@ -63,31 +83,53 @@ def _page(title, body):
 
 INDEX_TMPL = _page('Watched sites', '''
 <h1>Watched sites</h1>
+{% if not sites %}<p>No sites yet. Add one from the command line: <code>python -m src.main add-site https://example.com</code></p>{% endif %}
 <ul>
 {% for s in sites %}
-  <li><a href="/site/{{s.id}}">{{s.normalized_root}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled or 'never'}} — status: {{s.status or 'ok'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
+  <li><a href="/site/{{s.id}}">{{site_name(s)}}</a> — pages: {{s.page_count}} — last crawled: {{s.last_crawled ~ ' UTC' if s.last_crawled else 'never'}} — status: {{s.status or 'ok'}}{{'' if s.active else ' (turned off)'}} — <a href="/site/{{s.id}}/edit">edit</a></li>
 {% endfor %}
 </ul>
 ''')
 
 SITE_TMPL = _page('Site', '''
-<h1>Site {{site.normalized_root}}</h1>
-<p>Last crawled: {{site.last_crawled}}</p>
+<h1>Site {{site_name(site)}}</h1>
+<p>Last crawled: {{site.last_crawled ~ ' UTC' if site.last_crawled else 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
+{% if not site.use_browser and pages|selectattr('status', 'in', ('no text', 'no text in the watched part'))|list %}
+<p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.{% if site.css_selector %} Or the CSS selector finds nothing there.{% elif not site.whole_page %} Or they have no main article: watch the whole page then.{% endif %}</p>
+{% endif %}
 <h2>Pages</h2>
 <ul>
 {% for p in pages %}
-  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived}} — versions: {{p.versions}}</li>
+  <li><a href="/page/{{p.id}}">{{p.normalized_url}}</a> — last archived: {{p.last_archived or 'never'}} — versions: {{p.versions}}{% if p.status != 'archived' %} — {{'not read yet' if p.status == 'pending' else p.status}}{% endif %}</li>
 {% endfor %}
 </ul>
 <p><a href="/">Back</a></p>
 ''')
 
 EDIT_TMPL = _page('Edit site', '''
-<h1>Edit site {{site.normalized_root}}</h1>
+<h1>Edit site {{site_name(site)}}</h1>
 <form method="post">
+  <input type="hidden" name="was" value="{{was}}">
   <label>Active: <input type="checkbox" name="active" {% if site.active %}checked{% endif %}></label><br>
   <label>User Agent: <input type="text" name="user_agent" value="{{site.user_agent or ''}}"></label><br>
   <label>Crawl Delay (seconds): <input type="number" name="crawl_delay" value="{{site.crawl_delay or 1}}"></label><br>
+  <label>Text to watch:
+  <select name="whole_page">
+    <option value="1" {% if site.whole_page %}selected{% endif %}>Whole page</option>
+    <option value="0" {% if not site.whole_page %}selected{% endif %}>Main article only</option>
+  </select></label><br>
+  <small>Main article only skips sidebars and footers, but can also skip tables and short boxes. Switching stores a new version of each page once.</small><br>
+  <label>Load pages with:
+  <select name="use_browser">
+    <option value="0" {% if not site.use_browser %}selected{% endif %}>Plain requests</option>
+    <option value="1" {% if site.use_browser %}selected{% endif %}>A headless browser</option>
+  </select></label><br>
+  <small>A browser is slower and needs playwright installed. Use it when pages show "no text" because JavaScript draws them.</small><br>
+  <label>Only this part of the page (CSS selector): <input type="text" name="css_selector" value="{{site.css_selector or ''}}" placeholder="#price, .opening-hours"></label><br>
+  <small>Leave empty for the text chosen above. A page without a match says so on the site page and stores nothing.</small><br>
+  <label>Ignore when comparing (one regular expression per line):<br>
+  <textarea name="ignore_patterns" rows="5" placeholder="Last updated: .*&#10;[\\d,.]+ views">{{site.ignore_patterns or ''}}</textarea></label><br>
+  <small>Matching text is left out when a page is checked for changes, so dates and counters do not count. Stored versions keep the full text.</small><br>
   <input type="submit" value="Save">
 </form>
 <p><a href="/site/{{site.id}}">Back</a></p>
@@ -110,13 +152,13 @@ SEARCH_TMPL = _page('Search', '''
       <h4>Sites</h4>
       <ul>
       {% for sid,count in site_facets.items() %}
-        <li><a href="/search?q={{q|urlencode}}&site={{sid}}">{{site_names.get(sid, 'Site '+sid|string)}}</a> ({{count}})</li>
+        <li><a href="/search?q={{q|urlencode}}&site={{sid}}{% if request.args.date %}&date={{request.args.date|urlencode}}{% endif %}">{{site_names.get(sid, 'Site '+sid|string)}}</a> ({{count}})</li>
       {% endfor %}
       </ul>
       <h4>By month</h4>
       <ul>
       {% for ym,count in date_facets.items() %}
-        <li><a href="/search?q={{q|urlencode}}&date={{ym}}">{{ym}}</a> ({{count}})</li>
+        <li><a href="/search?q={{q|urlencode}}&date={{ym}}{% if request.args.site %}&site={{request.args.site|urlencode}}{% endif %}">{{ym}}</a> ({{count}})</li>
       {% endfor %}
       </ul>
     </div>
@@ -146,7 +188,7 @@ SEARCH_TMPL = _page('Search', '''
 def index():
     conn = db.get_conn()
     cur = conn.cursor()
-    sites = cur.execute('SELECT s.id, s.normalized_root, s.last_crawled, s.status, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
+    sites = cur.execute('SELECT s.*, COUNT(p.id) as page_count FROM Sites s LEFT JOIN Pages p ON p.site_id=s.id GROUP BY s.id').fetchall()
     conn.close()
     return render_template_string(INDEX_TMPL, sites=sites)
 
@@ -159,9 +201,19 @@ def site_view(site_id):
     if not site:
         conn.close()
         abort(404)
-    pages = cur.execute('SELECT p.id, p.normalized_url, p.last_archived, (SELECT COUNT(*) FROM PageVersions pv WHERE pv.page_id=p.id) as versions FROM Pages p WHERE p.site_id=?', (site_id,)).fetchall()
+    pages = cur.execute('SELECT p.id, p.normalized_url, p.last_archived, p.status, (SELECT COUNT(*) FROM PageVersions pv WHERE pv.page_id=p.id) as versions FROM Pages p WHERE p.site_id=?', (site_id,)).fetchall()
     conn.close()
     return render_template_string(SITE_TMPL, site=site, pages=pages)
+
+
+def _settings(site):
+  """What the edit form saves, as the database has it."""
+  return tuple(site[c] for c in ('active', 'user_agent', 'crawl_delay', 'whole_page', 'use_browser', 'css_selector', 'ignore_patterns'))
+
+
+def _settings_mark(site):
+  """Tells whether a form was made from the site and settings of now."""
+  return hashlib.sha256(repr((site['root_url'], _settings(site))).encode()).hexdigest()[:16]
 
 
 @app.route('/site/<int:site_id>/edit', methods=['GET', 'POST'])
@@ -177,35 +229,61 @@ def site_edit(site_id):
     # in the owner's browser could post to it. Browsers send Origin (or at
     # least Referer) with a form POST; refuse one that comes from elsewhere.
     sender = request.headers.get('Origin') or request.headers.get('Referer')
-    if sender and urlparse(sender).netloc != request.host:
+    if sender and sender.partition('://')[2].partition('/')[0] != request.host:
       conn.close()
-      abort(403)
+      abort(403, 'This form came from another address than the one this server is asked for. Behind a reverse proxy, '
+                 'have it pass the Host header on (nginx: proxy_set_header Host $http_host;).')
     active = 1 if request.form.get('active') == 'on' else 0
-    # Leading or trailing spaces also make requests reject the header.
-    user_agent = (request.form.get('user_agent') or '').strip() or None
-    # It goes out as an HTTP header: a line break or a character outside
-    # Latin-1 makes requests raise on every fetch for this site.
-    if user_agent and not all(32 <= ord(c) < 256 and c != '\x7f' for c in user_agent):
+    try:
+      user_agent = utils.check_user_agent(request.form.get('user_agent'))
+    except ValueError as e:
       conn.close()
-      return 'User agent must be one line of plain characters', 400
+      return str(e), 400
     try:
       crawl_delay = int(request.form.get('crawl_delay') or 1)
     except Exception:
       crawl_delay = 1
     # The crawler sleeps for this long between requests; keep it within an hour.
-    crawl_delay = min(max(crawl_delay, 0), 3600)
-    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=? WHERE id=?', (active, user_agent, crawl_delay, site_id))
+    crawl_delay = min(max(crawl_delay, 1), 3600)
+    # A post without the field (a script written before it existed) keeps the patterns.
+    ignore_patterns = request.form.get('ignore_patterns', site['ignore_patterns'])
+    try:
+      utils.compile_ignore_patterns(ignore_patterns)
+    except ValueError as e:
+      conn.close()
+      return 'Not a valid regular expression: %s' % escape(str(e)), 400
+    try:
+      css_selector = utils.check_selector(request.form.get('css_selector', site['css_selector']))
+    except ValueError as e:
+      conn.close()
+      return 'Not a valid CSS selector: %s' % escape(str(e)), 400
+    whole_page = 1 if request.form.get('whole_page', str(site['whole_page'])) == '1' else 0
+    use_browser = 1 if request.form.get('use_browser', str(site['use_browser'])) == '1' else 0
+    ignore_patterns = (ignore_patterns or '').strip() or None
+    new = (active, user_agent, crawl_delay, whole_page, use_browser, css_selector, ignore_patterns)
+    # Saved from another tab since, or a new site that got the number of a removed one.
+    # The same form sent twice is fine.
+    if request.form.get('was', _settings_mark(site)) != _settings_mark(site) and new != _settings(site):
+      conn.close()
+      return 'Not saved: this form is older than the settings the site has now. <a href="/site/%d/edit">Open it again</a>.' % site_id, 409
+    cur.execute('UPDATE Sites SET active=?, user_agent=?, crawl_delay=?, whole_page=?, use_browser=?, css_selector=?, ignore_patterns=? WHERE id=?',
+                (*new, site_id))
+    if (whole_page, use_browser, css_selector) != (site['whole_page'], site['use_browser'], site['css_selector']):
+      db.read_pages_anew(cur, site)
+    elif ignore_patterns != site['ignore_patterns']:
+      # A change the old patterns hid must not stay hidden behind "not modified".
+      cur.execute('UPDATE Pages SET etag=NULL, last_modified=NULL WHERE site_id=?', (site_id,))
     conn.commit()
     conn.close()
     return redirect(url_for('site_view', site_id=site_id))
   conn.close()
-  return render_template_string(EDIT_TMPL, site=site)
+  return render_template_string(EDIT_TMPL, site=site, was=_settings_mark(site))
 
 
 def _snippet_html(snippet):
   """Escape the snippet text, then turn the FTS <b> match markers back into tags."""
   html = str(escape(snippet or ''))
-  return Markup(html.replace('&lt;b&gt;', '<b>').replace('&lt;/b&gt;', '</b>'))
+  return Markup(re.sub('&lt;b&gt;(.*?)&lt;/b&gt;', r'<b>\1</b>', html, flags=re.DOTALL))  # pairs only: a page can say <b> itself
 
 
 @app.route('/search')
@@ -258,8 +336,8 @@ def search():
   site_names = {}
   if total:
     conn = db.get_conn()
-    for s in conn.execute('SELECT id, normalized_root FROM Sites').fetchall():
-      site_names[s['id']] = s['normalized_root']
+    for s in conn.execute('SELECT * FROM Sites').fetchall():
+      site_names[s['id']] = db.site_name(s)
     conn.close()
   # Paging links keep the active site and month filters.
   filter_qs = ''
@@ -326,7 +404,8 @@ def health():
     # basic health: DB accessible
     try:
         conn = db.get_conn()
-        conn.execute('SELECT 1').fetchone()
+        # A real table: SQLite makes a new, empty file when the database is gone.
+        conn.execute('SELECT 1 FROM Sites LIMIT 1').fetchone()
         conn.close()
         return jsonify({'status': 'ok'})
     except Exception:
@@ -413,7 +492,18 @@ def api_search():
   q = (request.args.get('q') or '').strip()
   if not q:
     return {'results': []}
-  rows = db.search_page_versions(q, limit=100)
+  if len(q) > 200:
+    return {'error': 'query too long'}, 400
+  # A filter that is not a number must not quietly search everything instead.
+  try:
+    site_id = int(request.args['site']) if request.args.get('site') else None
+    limit = min(max(int(request.args.get('limit') or 100), 1), 100)
+    offset = min(max(int(request.args.get('offset') or 0), 0), 10**6)
+  except ValueError:
+    return {'error': 'site, limit and offset must be numbers'}, 400
+  date = request.args.get('date') or None
+  total = db.search_counts(q, site_id=site_id, date_prefix=date)[0]
+  rows = db.search_page_versions(q, limit=limit, offset=offset, site_id=site_id, date_prefix=date)
   out = []
   for r in rows:
     out.append({
@@ -425,7 +515,7 @@ def api_search():
       'page_id': r['page_id'],
       'url': r['url'],
     })
-  return {'results': out}
+  return {'results': out, 'total': total}
 
 
 @app.route('/api/merkle/push', methods=['POST'])

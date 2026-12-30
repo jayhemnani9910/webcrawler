@@ -3,7 +3,8 @@ import itertools
 
 import pytest
 
-from src import crawler, db
+from src import crawler, db, envelope
+from src.ui import app
 
 
 _site_numbers = itertools.count(1)
@@ -42,7 +43,7 @@ def site(monkeypatch):
         return status, resp_headers, html
 
     monkeypatch.setattr(crawler, 'http_get', fake_get)
-    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url: [u for u in s.pages if u != root])
+    monkeypatch.setattr(crawler, 'parse_sitemap_urls', lambda root_url, *_: [u for u in s.pages if u != root])
     monkeypatch.setattr(crawler, 'archive_url', lambda url: {})
     monkeypatch.setattr(crawler, 'archivebox_available', lambda: False)
     s.robots = 'User-agent: *\nDisallow: /private'
@@ -103,6 +104,18 @@ def test_changed_page_gets_a_new_version_and_a_change(site):
     assert len(changes) == 1
     assert '6 dollars' in changes[0]['added_text']
     assert '4 dollars' in changes[0]['removed_text']
+
+
+def test_crawled_versions_pass_verify(site):
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('first text of the page'))}
+    site.crawl()
+    site.pages[a] = (200, _page('second text of the page'))
+    site.crawl()
+    counts, failures = envelope.verify_all(site.id)
+    assert failures == [] and counts['unsigned'] == 0 and counts['text_only'] == 0
+    v1, v2 = _versions(site.id, a)
+    assert v1['content_hash_chain'] in v2['envelope']
 
 
 def test_unchanged_page_adds_nothing(site):
@@ -191,8 +204,9 @@ def test_change_is_posted_to_the_webhook(site, monkeypatch):
 
     class Ok:
         status_code = 200
+        close = staticmethod(lambda: None)
 
-    monkeypatch.setattr(crawler.requests, 'post', lambda url, json, timeout: posts.append((url, json)) or Ok())
+    monkeypatch.setattr(crawler.requests, 'post', lambda url, json, timeout, stream: posts.append((url, json)) or Ok())
     a = site.root + '/a'
     site.pages = {site.root: (200, '<html></html>'), a: (200, _page('opening hours 8 to 5'))}
     monkeypatch.delenv('WPS_WEBHOOK_URL', raising=False)
@@ -227,10 +241,10 @@ def test_non_html_responses_are_not_stored(site):
     pdf, txt = site.root + '/menu.pdf', site.root + '/notes.txt'
     site.pages = {site.root: (200, '<html></html>'),
                   pdf: (200, '%PDF-1.7 binary junk that is not a page', 'application/pdf'),
-                  txt: (200, 'plain text notes that are worth keeping', 'text/plain; charset=utf-8')}
+                  txt: (200, 'plain text notes\n if a<b that are worth keeping', 'text/plain; charset=utf-8')}
     site.crawl()
     assert _versions(site.id, pdf) == []
-    assert len(_versions(site.id, txt)) == 1
+    assert [v['content_text'] for v in _versions(site.id, txt)] == ['plain text notes\nif a<b that are worth keeping']
 
 
 def test_failed_change_write_leaves_no_half_stored_version(site):
@@ -312,13 +326,9 @@ def test_crawl_delay_only_from_our_group_and_capped():
 
 
 def test_fetch_robots_status_handling(monkeypatch):
-    class R:
-        def __init__(self, status, text=''):
-            self.status_code, self.text = status, text
-
     for status, expected in ((200, 'User-agent: *\nDisallow: /x'), (404, ''), (403, 'User-agent: *\nDisallow: /'),
-                             (503, None), (429, None)):
-        monkeypatch.setattr(crawler.requests, 'get', lambda *a, **k: R(status, 'User-agent: *\nDisallow: /x'))
+                             (503, None), (429, None), (0, None)):
+        monkeypatch.setattr(crawler, 'get_file', lambda *a: (status, b'\xef\xbb\xbfUser-agent: *\nDisallow: /x'))
         assert crawler.fetch_robots('https://r.example') == expected, status
 
 
@@ -329,3 +339,80 @@ def test_saved_robots_rules_survive_an_unreachable_robots_txt(site):
     site.crawl()
     assert _versions(site.id, p) == []
     assert _site_row(site.id)['robots_txt'] == 'User-agent: *\nDisallow: /private'
+
+
+def _set_ignore(site_id, patterns):
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET ignore_patterns=? WHERE id=?', (patterns, site_id))
+    conn.commit()
+    conn.close()
+
+
+def test_ignored_text_is_not_a_change(site):
+    a = site.root + '/a'
+    body = 'Bread costs %s dollars today</p><p>Last updated: %s</p><p>%s views'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page(body % (4, 'Monday', 10)))}
+    _set_ignore(site.id, 'Last updated: .*\n\n\\d+ views')
+    site.crawl()
+    assert 'Last updated: Monday' in _versions(site.id, a)[0]['content_text']  # stored whole
+    site.pages[a] = (200, _page(body % (4, 'Tuesday', 11)))
+    site.crawl()
+    assert len(_versions(site.id, a)) == 1
+    site.pages[a] = (200, _page(body % (6, 'Friday', 99)))
+    site.crawl()
+    assert len(_versions(site.id, a)) == 2
+    change = _changes(site.id)[0]
+    assert change['added_text'] == 'Bread costs 6 dollars today' and 'Monday' not in change['removed_text']
+    # Dropping the patterns brings no change by itself while the page stays the same.
+    _set_ignore(site.id, None)
+    site.crawl()
+    assert len(_versions(site.id, a)) == 2
+
+
+def test_a_broken_ignore_pattern_does_not_stop_the_crawl(site):
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, _page('some words'))}
+    _set_ignore(site.id, '(')
+    site.crawl()
+    assert len(_versions(site.id, a)) == 1
+
+
+def test_a_price_table_beside_a_sidebar_is_watched(site):
+    """The main-article extractor kept "Closed on Monday" and dropped the table,
+    so the price could change without a trace."""
+    a = site.root + '/prices'
+    html = ('<html><body><nav>Home</nav><table><tr><td>Bread</td><td>$%d</td></tr></table>'
+            '<div class="sidebar">Closed on Monday</div><script>var x</script></body></html>')
+    site.pages = {site.root: (200, '<html></html>'), a: (200, html % 4)}
+    site.crawl()
+    assert _versions(site.id, a)[0]['content_text'] == 'Bread $4\nClosed on Monday'
+    site.pages[a] = (200, html % 6)
+    site.crawl()
+    assert [(c['added_text'], c['removed_text']) for c in _changes(site.id)] == [('Bread $6', 'Bread $4')]
+
+
+def test_main_article_mode_still_works(site):
+    a = site.root + '/a'
+    conn = db.get_conn()
+    conn.execute('UPDATE Sites SET whole_page=0 WHERE id=?', (site.id,))
+    conn.commit()
+    conn.close()
+    site.pages = {site.root: (200, '<html></html>'),
+                  a: (200, '<html><body><div class="sidebar">Side note</div><article><p>%s</p></article></body></html>'
+                      % ('A long enough main article, with commas, to win. ' * 10))}
+    site.crawl()
+    text = _versions(site.id, a)[0]['content_text']
+    assert 'main article' in text and 'Side note' not in text
+
+
+def test_a_new_selector_applies_to_a_page_that_did_not_change(site):
+    a = site.root + '/a'
+    site.pages = {site.root: (200, '<html></html>'), a: (200, '<p>Ad</p><p id="x">Wanted</p>')}
+    site.validators[a] = ('"v1"', None)
+    site.crawl()
+    app.test_client().post('/site/%d/edit' % site.id, data={'active': 'on', 'css_selector': '#x'})
+    site.crawl()
+    assert [v['content_text'] for v in _versions(site.id, a)] == ['Ad\nWanted', 'Wanted']
+    app.test_client().post('/site/%d/edit' % site.id, data={'active': 'on', 'crawl_delay': '5'})
+    site.crawl()
+    assert (a, '"v1"', None) in site.requests[-2:]

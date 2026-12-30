@@ -3,12 +3,14 @@ Description=Website Watcher (ArchiveBox-backed)
 After=network.target
 
 [Service]
-Type=simple
+# One crawl per activation; website-watcher.timer starts the next one.
+Type=oneshot
 User=website-watcher
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
+# read-only, not true: a checkout under /home has to stay readable.
+ProtectHome=read-only
 # Substituted by install_service.sh with the directory the repo was installed
 # from. It used to be the data dir, which holds no code, so `python -m src.main`
 # failed with ModuleNotFoundError on every activation: there is no pyproject.toml
@@ -18,13 +20,8 @@ WorkingDirectory=__BASEDIR__
 # to be granted back explicitly or the crawl cannot write the database.
 ReadWritePaths=/var/lib/website-watcher
 # install_service.sh writes this file. Without the directive systemd never read
-# it, so WPS_DB_PATH and ARCHIVEBOX_INDEX_JSON never reached the process.
+# it, so WPS_DB_PATH never reached the process.
 EnvironmentFile=-/etc/default/website-watcher
-ExecStart=/usr/bin/env python -m src.main run
-Restart=on-failure
-RestartSec=60
+ExecStart=__PYTHON__ -m src.main run --once
 StandardOutput=journal
 StandardError=journal
-
-[Install]
-WantedBy=multi-user.target

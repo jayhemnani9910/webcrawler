@@ -1,5 +1,5 @@
-version: '3.8'
-
+# Start with: docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+# The experimental services take part in nothing by default; add --profile experimental.
 services:
   watcher:
     build: .
@@ -8,27 +8,41 @@ services:
       - .env.prod
     volumes:
       - watcher_db:/var/lib/website-watcher
-      - ./logs:/app/logs
-      - ./archivebox_data:/app/archivebox_data
     ports:
-      - "1212:1212"
-    depends_on:
-      - ipfs
-      - archivebox
+      # Loopback: the UI has no login, and anyone who reaches it can edit sites.
+      # Put a reverse proxy with a password in front to open it up, on a host name of
+      # its own, and have it pass on the Host header or the edit form answers 403.
+      - "127.0.0.1:1212:1212"
+    init: true
+    restart: unless-stopped
+
+  crawler:
+    image: webcrawler/watcher:latest
+    build: .
+    command: ["python", "-m", "src.main", "run"]
+    # Its own log file: two processes cannot rotate one.
+    environment:
+      WPS_LOG_DIR: /var/lib/website-watcher/logs/crawler
+    init: true
+    env_file:
+      - .env.prod
+    volumes:
+      - watcher_db:/var/lib/website-watcher
     restart: unless-stopped
 
   archivebox:
-    image: origin/archivebox:latest
+    image: archivebox/archivebox:0.7.3  # "latest" does not start and has another port
     environment:
       - PUID=1000
       - PGID=1000
     volumes:
       - archivebox_data:/data
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     restart: unless-stopped
 
   ipfs:
+    profiles: [experimental]
     # Matches docker-compose.integration.yml. go-ipfs was renamed to kubo and
     # the old image is no longer the maintained one, so the stack integration
     # tests validated was not the stack production ran.
@@ -37,10 +51,12 @@ services:
       - ipfs_data:/data/ipfs
     ports:
       - "4001:4001"
-      - "5001:5001"
+      # The IPFS API has no login either.
+      - "127.0.0.1:5001:5001"
     restart: unless-stopped
 
   libp2p_relay:
+    profiles: [experimental]
     build: ./services/libp2p-relay
     image: webcrawler/libp2p-relay:latest
     ports:
@@ -48,6 +64,7 @@ services:
     restart: unless-stopped
 
   otsd:
+    profiles: [experimental]
     build: ./services/otsd-sim
     image: webcrawler/otsd-sim:latest
     volumes:
@@ -63,7 +80,7 @@ services:
     volumes:
       - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     restart: unless-stopped
 
   grafana:

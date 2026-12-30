@@ -6,14 +6,22 @@ Endpoints
 
 / (GET)
 - Web UI: lists watched sites with page counts, last-crawled time and the last
-  crawl's status: ok, partial (some pages failed) or error (every page failed).
+  crawl's status: ok, partial (some pages failed), error (no page could be read)
+  or blocked (robots.txt disallows every page).
 
 /site/<id> (GET)
-- Web UI: lists pages for a site.
+- Web UI: lists pages for a site, and why a page was not read in the last crawl:
+  gone (404), redirects to another watched page, failed (503), no text, not a web page, blocked by robots.txt.
 
 /site/<id>/edit (GET, POST)
-- Web UI: view/edit a site's active flag, user agent and crawl delay. POST mutates
-  the Sites table. No authentication, but a POST whose Origin (or Referer) names
+- Web UI: view/edit a site's active flag, user agent, crawl delay, text to watch
+  (`whole_page`: 1 whole page, 0 main article only; `css_selector`: only the
+  matching parts, a bad one gets a 400), how pages are loaded (`use_browser`: 0
+  plain requests, 1 headless browser) and ignore patterns
+  (`ignore_patterns`: regular expressions, one per line; a bad one gets a 400, and
+  leaving the field out keeps the saved ones). A script must send `active`
+  (`on`), `user_agent` and `crawl_delay` every time: left out, they are switched
+  off or emptied, as in a form. POST mutates the Sites table. No authentication, but a POST whose Origin (or Referer) names
   another host gets 403, so a page on another site cannot submit the form. The
   user agent is trimmed; one with control or non-Latin-1 characters gets a 400.
 
@@ -64,8 +72,10 @@ refuse every request with HTTP 503 (they do not default open). A header that doe
 not match the expected token gets HTTP 401.
 
 /api/search (GET)
-- Query params: `q` (required; missing or empty returns {"results": []}).
-- Returns {"results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet", "page_id", "url"}, ...]}.
+- Query params: `q` (required; missing or empty returns {"results": []}), and
+  optionally `site`, `date` (yyyy-mm), `limit` (1 to 100, default 100), `offset`.
+- Returns {"total": <all matches>, "results": [{"page_version_id", "content_hash", "site_id", "archived_at", "snippet", "page_id", "url"}, ...]}.
+  `archived_at` is in UTC.
 - No authentication.
 
 /api/merkle/push (POST)

@@ -8,13 +8,14 @@ import time
 import logging
 from pathlib import Path
 
+from ..anchor import ANCHOR_DIR
 from ..db import get_conn
 from ..anchor_ots import upgrade_ots, verify_ots, fetch_proof
 
 logger = logging.getLogger(__name__)
 
 
-def run_once(anchor_dir: Path = Path('anchors')):
+def run_once(anchor_dir: Path = ANCHOR_DIR):
     try:
         conn = get_conn()
         cur = conn.cursor()
@@ -71,7 +72,7 @@ def run_once(anchor_dir: Path = Path('anchors')):
     conn.close()
 
 
-def run_loop(interval_seconds: int = 3600, anchor_dir: Path = Path('anchors')):
+def run_loop(interval_seconds: int = 3600, anchor_dir: Path = ANCHOR_DIR):
     while True:
         try:
             run_once(anchor_dir=anchor_dir)

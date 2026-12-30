@@ -20,19 +20,43 @@ fi
 mkdir -p "$DATA_DIR"
 chown website-watcher:website-watcher "$DATA_DIR"
 
-# write a simple env file for the service (can be edited by admin)
-cat > "$ENV_FILE" <<EOF
+# The checkout's own virtualenv when there is one, else the system python3.
+PYTHON="$BASEDIR/.venv/bin/python"
+[ -x "$PYTHON" ] || PYTHON="$(command -v python3)"
+# Try it as the service user: a checkout in a private home directory, or missing
+# packages, would otherwise only show up as a failed unit in the journal.
+if ! (cd "$BASEDIR" && runuser -u website-watcher -- "$PYTHON" -B -c 'import src.db, src.ui, src.crawler'); then
+  echo "User website-watcher cannot run $PYTHON in $BASEDIR." >&2
+  echo "Put the checkout somewhere it can read (for example /opt) and install requirements.txt there." >&2
+  exit 1
+fi
+
+# write a simple env file for the service (can be edited by admin). One that is
+# there stays: writing it again threw away the admin's edits, WPS_DB_PATH included.
+[ -e "$ENV_FILE" ] || cat > "$ENV_FILE" <<EOF
 # Environment for website-watcher service
 WPS_DB_PATH=${WPS_DB_PATH:-$DATA_DIR/watcher.db}
-ARCHIVEBOX_INDEX_JSON=${ARCHIVEBOX_INDEX_JSON:-}
+WPS_LOG_DIR=${WPS_LOG_DIR:-$DATA_DIR/logs}
+WPS_KEYS_DIR=${WPS_KEYS_DIR:-$DATA_DIR/keys}
+WPS_ANCHOR_DIR=${WPS_ANCHOR_DIR:-$DATA_DIR/anchors}
 PYTHONUNBUFFERED=1
 EOF
+# A file from an older version lacks these, and the service cannot write to the
+# checkout, where logs, keys and anchors go without them.
+for setting in "WPS_LOG_DIR=$DATA_DIR/logs" "WPS_KEYS_DIR=$DATA_DIR/keys" "WPS_ANCHOR_DIR=$DATA_DIR/anchors"; do
+  grep -q "^${setting%%=*}=" "$ENV_FILE" || printf '\n%s\n' "$setting" >> "$ENV_FILE"
+done
+# A webhook address or the admin token goes in there; not for every user to read.
+chown root:website-watcher "$ENV_FILE"
+chmod 640 "$ENV_FILE"
 
-# The unit ships with a __BASEDIR__ placeholder because it has to point at
-# wherever this repo was installed, which only this script knows.
-sed "s|__BASEDIR__|$BASEDIR|g" "$SERVICE_SRC" > /etc/systemd/system/website-watcher.service
+# The unit ships with __BASEDIR__ and __PYTHON__ placeholders because it has to
+# point at wherever this repo was installed, which only this script knows.
+sed "s|__BASEDIR__|$BASEDIR|g; s|__PYTHON__|$PYTHON|g" "$SERVICE_SRC" > /etc/systemd/system/website-watcher.service
 cp "$TIMER_SRC" /etc/systemd/system/website-watcher.timer
 systemctl daemon-reload
 systemctl enable --now website-watcher.timer
 echo "Installed and enabled website-watcher.timer"
-echo "Data dir: $DATA_DIR; env: $ENV_FILE"
+echo "Settings: $ENV_FILE (what was there already is kept)"
+echo "The service has its own database. Add a site to it with:"
+echo "  sudo runuser -u website-watcher -- sh -c 'cd $BASEDIR && set -a && . $ENV_FILE && $PYTHON -m src.main add-site https://example.com'"

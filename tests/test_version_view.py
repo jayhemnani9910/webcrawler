@@ -95,3 +95,10 @@ def test_search_counts_and_pages_cover_every_match():
     assert '(201)</li>' in body.replace('\n', '')  # site facet counts all of them
     body = client.get('/search?q=ManyMatchMarker&per_page=100&page=3').get_data(as_text=True)
     assert body.count('href="/version/') == 1 and 'No results' not in body
+
+
+def test_ids_too_large_for_sqlite_are_not_found():
+    client = app.test_client()
+    big = '9' * 25
+    for path in ('/site/', '/page/', '/version/', '/search?q=x&site=', '/api/search?q=x&site='):
+        assert client.get(path + big).status_code == 404, path

@@ -156,5 +156,4 @@ def get_provider() -> KMSProvider:
         # Vault is configured but could not be set up; say so before falling back.
         logger.error('Vault KMS provider unavailable, using file-backed keys: %s', e)
 
-    logger.info('No cloud KMS detected; using file-backed keys')
     return FileKeyProvider()

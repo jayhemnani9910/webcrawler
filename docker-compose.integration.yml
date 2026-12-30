@@ -1,4 +1,3 @@
-version: '3.8'
 services:
   otsd-sim:
     build: ./services/otsd-sim

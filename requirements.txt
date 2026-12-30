@@ -1,8 +1,8 @@
 requests
+idna
 beautifulsoup4
 lxml
 readability-lxml
-apscheduler<4
 Flask
 prometheus_client
 pynacl==1.6.2

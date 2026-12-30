@@ -40,7 +40,17 @@ def ensure_keypair(key_id: str = None):
         # Generate only when the private key is missing. A missing public key is
         # rebuilt from the private one; regenerating would change the node's identity.
         if not sk_path.exists():
-            sk_path.write_text(SigningKey.generate().encode(encoder=HexEncoder).decode('utf-8'))
+            logger.warning('No signing key at %s, made a new one. Versions signed with another key will not verify.', sk_path)
+            # Whole or not at all: a full disk left an empty file, and no version was stored after that.
+            part = sk_path.with_suffix('.%d.part' % os.getpid())
+            part.write_text(SigningKey.generate().encode(encoder=HexEncoder).decode('utf-8'))
+            try:
+                os.link(part, sk_path)  # never over the key another process has just made
+                part.unlink()
+            except FileExistsError:
+                part.unlink()
+            except OSError:  # no links on this file system
+                os.replace(part, sk_path)
         os.chmod(sk_path, 0o600)
         sk = SigningKey(sk_path.read_text().strip(), encoder=HexEncoder)
         vk = sk.verify_key
@@ -138,8 +148,8 @@ def verify_bytes(data: bytes, sig_hex: str) -> bool:
             # key: sign_bytes falls back to it when the KMS sign fails.
             if provider.verify(key_id, data, bytes.fromhex(sig_hex) if isinstance(sig_hex, str) else sig_hex):
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning('KMS could not check a signature, so versions it signed will not verify now: %s', e)
     kp = ensure_keypair()
     if _HAS_LIBSODIUM:
         sk, vk = kp
@@ -147,13 +157,16 @@ def verify_bytes(data: bytes, sig_hex: str) -> bool:
             vk.verify(data, bytes.fromhex(sig_hex))
             return True
         except Exception:
-            return False
-    else:
-        import hmac
-        import hashlib
-        key = kp
-        expected = hmac.new(key, data, hashlib.sha256).hexdigest()
-        try:
-            return hmac.compare_digest(expected, sig_hex)
-        except Exception:
-            return False
+            # Signed before PyNaCl was installed? Then the fallback key made it.
+            hmac_path = KEY_DIR / 'fallback_hmac.key'
+            if not hmac_path.exists():
+                return False
+            kp = hmac_path.read_bytes()
+    import hmac
+    import hashlib
+    key = kp
+    expected = hmac.new(key, data, hashlib.sha256).hexdigest()
+    try:
+        return hmac.compare_digest(expected, sig_hex)
+    except Exception:
+        return False

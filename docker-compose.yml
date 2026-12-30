@@ -1,28 +1,50 @@
-version: '3.8'
+# The web UI and the crawler are two containers sharing one data volume.
+x-watcher: &watcher
+  build: .
+  image: webcrawler-watcher
+  # Without it Python ignores the stop signal, and is killed ten seconds later.
+  init: true
+  volumes:
+    # This used to bind-mount ./watcher.db read-write, handing the container
+    # write access to the only copy of the real data. watcher.db is gitignored
+    # and untracked, so git could not restore it. Now that src/db.py reads
+    # WPS_DB_PATH (F071), the container gets its own named volume instead and
+    # never touches the host database. docker-compose.prod.yml already did this.
+    - watcher_db:/var/lib/website-watcher
+  environment: &env
+    # FLASK_ENV was removed in Flask 2.3 and is read by nothing here.
+    WPS_DB_PATH: /var/lib/website-watcher/watcher.db
+    # On the volume, not a bind mount: Docker creates a missing ./logs owned
+    # by root, and the unprivileged user then cannot write to it.
+    WPS_LOG_DIR: /var/lib/website-watcher/logs
+    # Left in /app, the signing key was lost with every new container.
+    WPS_KEYS_DIR: /var/lib/website-watcher/keys
+    WPS_ANCHOR_DIR: /var/lib/website-watcher/anchors
+    WPS_WEBHOOK_URL: ${WPS_WEBHOOK_URL:-}
+    WPS_ADMIN_TOKEN: ${WPS_ADMIN_TOKEN:-}
+
 services:
   watcher:
-    build: .
-    volumes:
-      # This used to bind-mount ./watcher.db read-write, handing the container
-      # write access to the only copy of the real data. watcher.db is gitignored
-      # and untracked, so git could not restore it. Now that src/db.py reads
-      # WPS_DB_PATH (F071), the container gets its own named volume instead and
-      # never touches the host database. docker-compose.prod.yml already did this.
-      - watcher_db:/var/lib/website-watcher
-      - ./logs:/app/logs
-      - ./backups:/app/backups
-    environment:
-      # FLASK_ENV was removed in Flask 2.3 and is read by nothing here.
-      - WPS_DB_PATH=/var/lib/website-watcher/watcher.db
+    <<: *watcher
     ports:
-      - "1212:1212"
+      # Loopback: the UI has no login, and anyone who reaches it can edit sites.
+      - "127.0.0.1:1212:1212"
+    restart: unless-stopped
+  crawler:
+    <<: *watcher
+    command: ["python", "-m", "src.main", "run"]
+    # Its own log file: two processes cannot rotate one.
+    environment:
+      <<: *env
+      WPS_LOG_DIR: /var/lib/website-watcher/logs/crawler
+    restart: unless-stopped
   archivebox:
-    image: archivebox/archivebox:latest
+    image: archivebox/archivebox:0.7.3  # "latest" does not start and has another port
     # Note: configure volumes for persistent archive storage
     volumes:
       - ./archivebox_data:/data
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
 
 volumes:
   watcher_db:
