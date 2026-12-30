@@ -56,6 +56,9 @@ secrets/
 # Runtime output
 anchors/
 backups/
+backup.tgz
+restore.sql
+old-keys/
 services/otsd-sim/data/*
 !services/otsd-sim/data/.gitkeep
 archivebox_data/
