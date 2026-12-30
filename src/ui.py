@@ -1,10 +1,13 @@
 from flask import Flask, render_template_string, abort, request, redirect, url_for, jsonify
 from markupsafe import Markup, escape
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from . import db, utils
 import hashlib
+import ipaddress
+import json
 import os
 import re
+import xml.etree.ElementTree as ET
 try:
   from prometheus_client import generate_latest, Counter, CollectorRegistry, CONTENT_TYPE_LATEST
   PROM_AVAILABLE = True
@@ -33,12 +36,35 @@ def id_too_large(e):
     return 'Not found', 404
 
 
+def _known_host(host):
+    """True for the names this server can really have: an IP address, localhost, a
+    name without a dot or ending in .local, or one listed in WPS_ALLOWED_HOSTS."""
+    name = (urlsplit('//' + host).hostname or '').rstrip('.')
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    allowed = [h.strip().lower() for h in os.environ.get('WPS_ALLOWED_HOSTS', '').split(',')]
+    return bool(name) and ('.' not in name or name.endswith(('.localhost', '.local')) or name in allowed)
+
+
+@app.before_request
+def refuse_foreign_host():
+    # There is no login. A page open in the owner's browser can point its own domain
+    # at 127.0.0.1, and could then read everything here and post the edit form.
+    try:
+        known = _known_host(request.host)
+    except ValueError:
+        known = False
+    if not known:
+        return 'Unknown host name. To use it, add it to WPS_ALLOWED_HOSTS.', 403, {'Content-Type': 'text/plain'}
+
+
 def _require_admin():
     """Gate the /admin/* routes behind a shared secret.
 
-    These routes read operational state and, in the case of crisis_mode, change
-    it. They had no authentication of any kind, so anyone who could reach the
-    port could flip crisis mode. The token comes from WPS_ADMIN_TOKEN; when that
+    These routes read operational state. The token comes from WPS_ADMIN_TOKEN; when that
     is unset the routes refuse rather than defaulting open, because an
     unconfigured deployment is exactly the one most likely to be exposed.
 
@@ -70,11 +96,15 @@ def _page(title, body):
   textarea { width: 100%; max-width: 40rem; box-sizing: border-box; font-family: ui-monospace, monospace; }
   input, button, select { font: inherit; padding: .25rem .5rem; }
   li { margin-bottom: .25rem; }
+  .change { margin-bottom: 1.5rem; }
+  .change pre { white-space: pre-wrap; margin: .25rem 0; padding: .5rem; border-left: 4px solid; }
+  .change .removed { background: #fdecea; border-color: #b3261e; }
+  .change .added { background: #e8f5e9; border-color: #2e7d32; }
   .facets { display: flex; flex-wrap: wrap; gap: 2rem; }
 </style>
 </head>
 <body>
-<nav><a href="/">Sites</a><a href="/search">Search</a></nav>
+<nav><a href="/">Sites</a><a href="/changes">Changes</a><a href="/search">Search</a></nav>
 ''' + body + '''
 </body>
 </html>
@@ -93,7 +123,7 @@ INDEX_TMPL = _page('Watched sites', '''
 
 SITE_TMPL = _page('Site', '''
 <h1>Site {{site_name(site)}}</h1>
-<p>Last crawled: {{site.last_crawled ~ ' UTC' if site.last_crawled else 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/edit">edit</a></p>
+<p>Last crawled: {{site.last_crawled ~ ' UTC' if site.last_crawled else 'never'}} — status: {{site.status or 'ok'}}{{'' if site.active else ' (turned off)'}} — <a href="/site/{{site.id}}/changes">changes</a> — <a href="/site/{{site.id}}/edit">edit</a></p>
 {% if not site.use_browser and pages|selectattr('status', 'in', ('no text', 'no text in the watched part'))|list %}
 <p>Pages marked "no text" are usually drawn by JavaScript. <a href="/site/{{site.id}}/edit">Load this site in a browser</a> to watch them.{% if site.css_selector %} Or the CSS selector finds nothing there.{% elif not site.whole_page %} Or they have no main article: watch the whole page then.{% endif %}</p>
 {% endif %}
@@ -385,6 +415,99 @@ def page_view(page_id):
     return render_template_string(PAGE_TMPL, page=page, versions=versions)
 
 
+CHANGES_TMPL = _page('Changes', '''
+<h1>Changes{% if site %} on {{site_name(site)}}{% endif %}</h1>
+{% if not changes %}<p>{{'No more changes.' if page > 1 else 'No changes yet. A change shows up here when a crawl finds different text on a page it has seen before.'}}</p>{% endif %}
+{% for c in changes %}
+<div class="change">
+  <a href="/page/{{c.page_id}}">{{c.url or 'page ' ~ c.page_id}}</a><br>
+  <small>{{c.detected_at[:16]|replace('T', ' ')}} UTC — <a href="/version/{{c.page_version_old_id}}">before</a> — <a href="/version/{{c.page_version_new_id}}">after</a></small>
+  {% if c.removed_text %}<pre class="removed" aria-label="Removed">{% for line in c.removed_text.splitlines() %}- {{line}}
+{% endfor %}</pre>{% endif %}
+  {% if c.added_text %}<pre class="added" aria-label="Added">{% for line in c.added_text.splitlines() %}+ {{line}}
+{% endfor %}</pre>{% endif %}
+  {% for url in c.images %}<small>New image: {{url}}</small><br>{% endfor %}
+</div>
+{% endfor %}
+<p>{% if page > 1 %}<a href="?page={{page - 1}}">Newer</a>{% endif %} {% if more %}<a href="?page={{page + 1}}">Older</a>{% endif %}</p>
+<p><a href="{{'/site/%d'|format(site.id) if site else '/'}}">Back</a> — <a href="/feed.atom{{'?site=%d'|format(site.id) if site else ''}}">Atom feed</a></p>
+''')
+
+CHANGES_PER_PAGE = 20
+# Of the added and of the removed text of one change. Whole, 20 rewritten pages of
+# 5 MB took more memory than a small machine has.
+CHANGE_CHARS = 100_000
+
+
+def _listed_changes(site_id, limit, offset=0):
+    """db.recent_changes with very long texts cut, which the last line then says."""
+    changes = [dict(r) for r in db.recent_changes(site_id, limit, offset, CHANGE_CHARS + 1)]
+    for c in changes:
+        for part in ('added_text', 'removed_text'):
+            if len(c[part] or '') > CHANGE_CHARS:
+                c[part] = c[part][:CHANGE_CHARS] + '\n(cut here, the stored versions have all of it)'
+    return changes
+
+
+def _site_or_404(site_id):
+    conn = db.get_conn()
+    site = conn.execute('SELECT * FROM Sites WHERE id=?', (site_id,)).fetchone()
+    conn.close()
+    return site or abort(404)
+
+
+@app.route('/changes')
+@app.route('/site/<int:site_id>/changes')
+def changes_view(site_id=None):
+    site = _site_or_404(site_id) if site_id is not None else None
+    page = min(max(request.args.get('page', 1, type=int), 1), 10000)
+    # One extra row tells whether there is an older page.
+    rows = _listed_changes(site_id, CHANGES_PER_PAGE + 1, (page - 1) * CHANGES_PER_PAGE)
+    changes = [{**r, 'images': json.loads(r['new_image_urls'] or '[]')} for r in rows[:CHANGES_PER_PAGE]]
+    return render_template_string(CHANGES_TMPL, site=site, changes=changes, page=page, more=len(rows) > CHANGES_PER_PAGE)
+
+
+@app.route('/feed.atom')
+def feed():
+    """The latest changes as an Atom feed, for one site with ?site=<id>."""
+    site_id = request.args.get('site', type=int)
+    if request.args.get('site') and site_id is None:
+        abort(404)
+    site = _site_or_404(site_id) if site_id is not None else None
+    atom = 'http://www.w3.org/2005/Atom'
+    ET.register_namespace('', atom)
+
+    def add(parent, tag, text=None, **attrs):
+        el = ET.SubElement(parent, '{%s}%s' % (atom, tag), attrs)
+        # Characters XML forbids would make the whole feed unreadable.
+        el.text = text and re.sub('[^\\t\\n\\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]', '', text)
+
+    root = ET.Element('{%s}feed' % atom)
+    rows = _listed_changes(site_id, 50)
+    add(root, 'title', 'Changes on ' + db.site_name(site) if site else 'Website Watcher changes')
+    # Ids without the address this was read at: from another one, all would be new.
+    ids = 'tag:localhost,2026:website-watcher/'
+    add(root, 'id', ids + ('site/%d' % site_id if site else 'changes'))
+    # A proxy in front speaks https:// to the reader and http:// to this server.
+    https = request.headers.get('X-Forwarded-Proto', '').lower().startswith('https')
+    scheme = 'https' if https else request.scheme
+    add(root, 'link', rel='self', href=scheme + request.url[len(request.scheme):])
+    add(root, 'updated', (rows[0]['detected_at'] if rows else '1970-01-01T00:00:00') + 'Z')
+    add(ET.SubElement(root, '{%s}author' % atom), 'name', 'Website Watcher')
+    for r in rows:
+        entry = ET.SubElement(root, '{%s}entry' % atom)
+        link = url_for('version_view', version_id=r['page_version_new_id'], _external=True, _scheme=scheme)
+        add(entry, 'title', r['url'] or 'page %s' % r['page_id'])
+        # With the time: version ids are used again once a site is removed.
+        add(entry, 'id', '%sversion/%d/%s' % (ids, r['page_version_new_id'], r['detected_at']))
+        add(entry, 'link', href=link)
+        add(entry, 'updated', r['detected_at'] + 'Z')
+        lines = ['- ' + x for x in (r['removed_text'] or '').splitlines()] + ['+ ' + x for x in (r['added_text'] or '').splitlines()]
+        lines += ['+ image ' + url for url in json.loads(r['new_image_urls'] or '[]')]
+        add(entry, 'content', '\n'.join(lines), type='text')
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True), 200, {'Content-Type': 'application/atom+xml; charset=utf-8'}
+
+
 @app.route('/version/<int:version_id>')
 def version_view(version_id):
     conn = db.get_conn()
@@ -436,57 +559,6 @@ def admin_metrics():
     return jsonify({'sites': sites, 'pages': pages, 'page_versions': pvs, 'changes': changes})
 
 
-@app.route('/admin/global_preservation_health')
-def global_preservation_health():
-    denied = _require_admin()
-    if denied:
-        return denied
-    conn = db.get_conn()
-    cur = conn.cursor()
-    # aggregate preservation metrics
-    avg_survival = cur.execute('SELECT AVG(knowledge_survival_rate) as avg FROM PreservationMetrics').fetchone()['avg']
-    top_sites = cur.execute('SELECT id, normalized_root, cultural_significance_score FROM Sites ORDER BY cultural_significance_score DESC LIMIT 10').fetchall()
-    forest_count = cur.execute('SELECT COUNT(*) as c FROM MerkleForest').fetchone()['c']
-    conn.close()
-    top = [{'id': s['id'], 'root': s['normalized_root'], 'score': s['cultural_significance_score']} for s in top_sites]
-    return jsonify({'avg_knowledge_survival_rate': avg_survival or 0.0, 'top_sites_by_cultural_significance': top, 'merkle_forest_count': forest_count})
-
-
-@app.route('/admin/crisis_mode', methods=['GET', 'POST'])
-def admin_crisis_mode():
-    denied = _require_admin()
-    if denied:
-        return denied
-    conn = db.get_conn()
-    cur = conn.cursor()
-    if request.method == 'POST':
-        json_body = request.get_json(silent=True) if request.is_json else None
-        if request.is_json and not isinstance(json_body, dict):
-            conn.close()
-            return jsonify({'error': 'JSON body must be an object'}), 400
-        action = request.form.get('action') or (json_body.get('action') if json_body else None)
-        note = request.form.get('note') or (json_body.get('note') if json_body else None)
-        if action == 'activate':
-            cur.execute("INSERT INTO CrisisStatus (active, activated_at, note) VALUES (1, datetime('now'), ?)", (note,))
-            conn.commit()
-            conn.close()
-            return jsonify({'status': 'activated'})
-        elif action == 'deactivate':
-            cur.execute("INSERT INTO CrisisStatus (active, activated_at, note) VALUES (0, datetime('now'), ?)", (note,))
-            conn.commit()
-            conn.close()
-            return jsonify({'status': 'deactivated'})
-        else:
-            conn.close()
-            return jsonify({'error': 'unknown action'}), 400
-    # GET: return last crisis status
-    row = cur.execute('SELECT * FROM CrisisStatus ORDER BY id DESC LIMIT 1').fetchone()
-    conn.close()
-    if not row:
-        return jsonify({'active': False})
-    return jsonify({'active': bool(row['active']), 'activated_at': row['activated_at'], 'note': row['note']})
-
-
 @app.route('/api/search')
 def api_search():
   q = (request.args.get('q') or '').strip()
@@ -516,65 +588,3 @@ def api_search():
       'url': r['url'],
     })
   return {'results': out, 'total': total}
-
-
-@app.route('/api/merkle/push', methods=['POST'])
-def api_merkle_push():
-    data = request.get_json(force=True)
-    if not data or not isinstance(data, dict):
-        return {'error': 'no data'}, 400
-    delta = data.get('delta')
-    signature = data.get('signature')
-    if not delta or not signature:
-        return {'error': 'delta and signature required'}, 400
-    # verify and check sequence ordering
-    from .merkle_sync import verify_delta, store_delta, apply_delta
-    try:
-        ok = verify_delta(delta, signature)
-    except Exception as e:
-        return {'error': 'verify-failed', 'detail': str(e)}, 400
-    if not ok:
-        return {'error': 'invalid signature'}, 400
-    # simple ordering checks: validate lamport and sequence if present
-    seq = delta.get('sequence') or 0
-    lam = delta.get('lamport') or 0
-    site_id = delta.get('site_id')
-    if seq or lam:
-        conn = db.get_conn()
-        cur = conn.cursor()
-        row = cur.execute('SELECT MAX(sequence) as m, MAX(lamport) as lm FROM MerkleDeltas WHERE site_id=?', (site_id,)).fetchone()
-        conn.close()
-        current = row['m'] or 0
-        current_lam = row['lm'] or 0
-        # reject obvious replays
-        if seq and seq <= current:
-            return {'error': 'obsolete sequence', 'current': current}, 409
-        if lam and lam <= current_lam:
-            return {'error': 'obsolete lamport', 'current_lam': current_lam}, 409
-    # store delta
-    try:
-        vid = store_delta(delta, signature)
-    except Exception as e:
-        return {'error': 'store-failed', 'detail': str(e)}, 500
-    # apply delta (best-effort)
-    applied = False
-    try:
-        applied = apply_delta(delta)
-    except Exception:
-        applied = False
-    return {'stored_id': vid, 'applied': bool(applied)}
-
-
-@app.route('/api/merkle/pull')
-def api_merkle_pull():
-    site = request.args.get('site')
-    if not site:
-        return {'error': 'site required'}, 400
-    conn = db.get_conn()
-    cur = conn.cursor()
-    row = cur.execute('SELECT * FROM MerkleForest WHERE site_id=? ORDER BY last_updated DESC LIMIT 1', (site,)).fetchone()
-    conn.close()
-    if not row:
-        return {'site_id': site, 'root': '', 'tree_blob': {}}
-    import json
-    return {'site_id': row['site_id'], 'root': row['tree_root'], 'tree_blob': json.loads(row['tree_blob'])}

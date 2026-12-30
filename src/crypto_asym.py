@@ -66,40 +66,6 @@ def ensure_keypair(key_id: str = None):
         return key
 
 
-def get_public_key_bytes(key_id: str = None) -> bytes:
-    """Return public key bytes for local keypair. If KMS provider is used, this should be adapted to request public key from provider."""
-    if _HAS_LIBSODIUM:
-        sk, vk = ensure_keypair(key_id)
-        return vk.encode()
-    else:
-        # fallback: return a deterministic value derived from HMAC key
-        kp = ensure_keypair(key_id)
-        import hashlib
-        return hashlib.sha256(kp).digest()
-
-
-def verify_with_public_key(data: bytes, sig_hex: str, pub_bytes: bytes) -> bool:
-    """Verify a signature against an explicit public key (bytes).
-
-    Supports Ed25519 VerifyKey if libsodium available; otherwise attempts HMAC compare.
-    """
-    if _HAS_LIBSODIUM:
-        try:
-            from nacl.signing import VerifyKey
-            vk = VerifyKey(pub_bytes)
-            vk.verify(data, bytes.fromhex(sig_hex))
-            return True
-        except Exception:
-            return False
-    else:
-        # fallback: libsodium not available. Signing degrades to symmetric HMAC,
-        # and an HMAC cannot be checked against somebody else's public key.
-        # Delegating to verify_bytes here checked the signature against OUR OWN
-        # key and ignored pub_bytes entirely, so a signature made by any other
-        # party verified as valid. Refuse instead of answering wrongly.
-        return False
-
-
 def _get_kms_provider():
     try:
         from .keys_kms import get_provider
@@ -123,8 +89,7 @@ def sign_bytes(data: bytes) -> str:
 
 
 def sign_bytes_local(data: bytes) -> str:
-    """Sign with the local key only, never KMS. For signatures checked against
-    the local public key, such as merkle deltas that name it in signer_did."""
+    """Sign with the local key only, never KMS."""
     kp = ensure_keypair()
     if _HAS_LIBSODIUM:
         sk, vk = kp

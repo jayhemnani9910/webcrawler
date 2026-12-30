@@ -47,15 +47,13 @@ def fetch_robots(root_url, user_agent=USER_AGENT):
     fetched at all (network error), so a caller can keep the rules it has."""
     try:
         status, body = get_file(urljoin(root_url, '/robots.txt'), user_agent, MAX_ROBOTS_BYTES)
-        # Same rules as RobotFileParser.read(): 401/403 mean stay out, any other
-        # failure means no rules. An error page's body is not a robots.txt.
-        if status in (401, 403):
-            return 'User-agent: *\nDisallow: /'
         if status in (0, 429) or status >= 500:
             # The server is busy or broken, not saying "no rules". Returning ''
             # here made a crawl overwrite the saved rules with allow-all.
             return None
         if status != 200:
+            # RFC 9309, 2.3.1.3: any 4xx means there are no rules. 401 and 403 used
+            # to block the whole site; many hosts answer 403 for a missing file.
             return ''
         return body.decode('utf-8-sig', 'replace')  # always UTF-8, says RFC 9309
     except Exception:

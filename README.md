@@ -107,20 +107,24 @@ A public site cannot send the crawler into your own network. With `--browser`, a
 
 ## Web UI and API
 
+The web UI answers to IP addresses, `localhost`, names without a dot and `.local` names. To reach it by another name (`nas.example.net`, or a domain on a reverse proxy), list that name in `WPS_ALLOWED_HOSTS`, or it answers 403.
+
 | Route | What it does |
 |-------|--------------|
 | `/` | Watched sites with page counts and last crawl time |
 | `/site/<id>` | Pages of a site and how many versions each has |
 | `/site/<id>/edit` | Turn a site on or off, set its user agent, crawl delay, text to watch and ignore patterns |
+| `/changes`, `/site/<id>/changes` | What changed, newest first, with the removed and added lines |
+| `/feed.atom` | The latest 50 changes as an Atom feed; `?site=<id>` for one site |
 | `/search` | Search with site and month facets, paginated; each hit names its page and links to the stored version |
 | `/page/<id>` | A page's stored versions, newest first |
 | `/version/<id>` | One stored version of a page, with links to the older and newer one |
 | `/api/search?q=` | Same search as JSON |
 | `/health` | `{"status": "ok"}` when the database answers |
 | `/metrics` | Prometheus metrics (a search request counter) |
-| `/admin/*` | Counts and crisis mode, behind the `X-Admin-Token` header. Off unless `WPS_ADMIN_TOKEN` is set |
+| `/admin/*` | Counts, behind the `X-Admin-Token` header. Off unless `WPS_ADMIN_TOKEN` is set |
 
-[docs/API.md](docs/API.md) has every route, including the experimental Merkle sync endpoints (`/api/merkle/push`, `/api/merkle/pull`).
+[docs/API.md](docs/API.md) has every route in detail.
 
 ## Running it on a schedule
 
@@ -172,7 +176,7 @@ src/
   envelope.py              signed version records and the verify check
   crypto_asym.py           Ed25519 signing, KMS or local keys
   anchor.py, anchor_ots.py OpenTimestamps or local anchor files
-  merkle*.py, gossip*.py, p2p.py  experimental multi-node sync
+  merkle.py                chain hashes of versions stored before signed records
 systemd/                   service and timer
 tests/
 ```

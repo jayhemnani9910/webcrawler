@@ -6,3 +6,4 @@ readability-lxml
 Flask
 prometheus_client
 pynacl==1.6.2
+waitress

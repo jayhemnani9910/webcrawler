@@ -326,7 +326,7 @@ def test_crawl_delay_only_from_our_group_and_capped():
 
 
 def test_fetch_robots_status_handling(monkeypatch):
-    for status, expected in ((200, 'User-agent: *\nDisallow: /x'), (404, ''), (403, 'User-agent: *\nDisallow: /'),
+    for status, expected in ((200, 'User-agent: *\nDisallow: /x'), (404, ''), (403, ''), (401, ''),
                              (503, None), (429, None), (0, None)):
         monkeypatch.setattr(crawler, 'get_file', lambda *a: (status, b'\xef\xbb\xbfUser-agent: *\nDisallow: /x'))
         assert crawler.fetch_robots('https://r.example') == expected, status

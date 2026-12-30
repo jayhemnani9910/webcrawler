@@ -17,6 +17,7 @@ There are no tagged releases yet.
 - `WPS_WEBHOOK_URL`: each detected change is POSTed there as JSON.
 - Each site shows how its last crawl went: ok, partial or error.
 - `run --once` crawls one time and exits. The systemd unit and the cron line use it.
+- `/changes` and `/site/<id>/changes` list the detected changes in the web UI, and `/feed.atom` has them as a feed.
 - `changes` shows what changed, and `run` lists the changed pages after each cycle.
 - Webhook calls that failed are sent again at the next cycle.
 - `/api/search` takes `site`, `date`, `limit` and `offset`, and returns the `total`.
@@ -35,12 +36,15 @@ There are no tagged releases yet.
 - The optional reppy package (last released in 2019) is no longer used for robots.txt.
 - **Before upgrading a Docker setup:** the signing key used to live inside the container and is lost with it, and then older versions no longer verify. Copy it out first with `docker compose cp watcher:/app/keys ./old-keys`. Then start the web UI alone, `docker compose up -d --build watcher`: a crawl before the key is back would sign with a new one, and those versions never verify. Put the key back with `docker compose cp ./old-keys/. watcher:/var/lib/website-watcher/keys/` and `docker compose exec -u root watcher chown -R watcher /var/lib/website-watcher/keys`, then start the rest with `docker compose up -d`.
 - Upgrading an old database merges two entries for one site (`https://a.com` and `https://a.com/menu`): the first gets the pages and versions of the second, which is turned off. Left alone, every change would be reported twice.
+- The web UI only answers to IP addresses, localhost, names without a dot and .local names. Behind a domain name, set `WPS_ALLOWED_HOSTS`. Any web page could read it through a domain pointed at 127.0.0.1.
+- A robots.txt that answers 401 or 403 means no rules, as RFC 9309 says. It used to block the whole site.
 - New versions are signed over their URL, time, text, images and previous version, not the text alone. Older versions stay valid.
 - New sites watch the text of the whole page. Before, tables and short boxes could be skipped and their changes missed. Existing sites keep the main article until switched on the edit page.
 - A dead link or a page without text no longer makes a site `partial`, and a blank page is not stored as a version.
 - One site gets at most 30 minutes per crawl cycle, and only one crawl runs at a time.
 - Compose publishes the web UI on 127.0.0.1 only; it has no login.
-- In the prod compose file IPFS, the libp2p relay and the OpenTimestamps simulator need `--profile experimental`.
+- In the prod compose file the OpenTimestamps simulator needs `--profile experimental`.
+- `web` serves with waitress instead of Flask's development server.
 - Pages are unique per site. Databases from before are rebuilt on the first start.
 - README rewritten around what the code does today.
 - `.gitignore` covers all `.env*` files, `anchors/` and `archivebox_data/`.
@@ -53,6 +57,10 @@ There are no tagged releases yet.
 - Non-HTML responses are not saved as versions.
 - Crawls without ArchiveBox installed no longer wait on it (about 50 s to 7 s on the test site).
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped.
+
+### Removed
+- The experimental multi-node sync (Merkle deltas, gossip, P2P, DID, the libp2p relay, IPFS): a node only ever accepted its own key, so two nodes could not talk. `/api/merkle/*` went with it.
+- `/admin/crisis_mode` and `/admin/global_preservation_health`: nothing wrote or read what they showed. Old tables stay in existing databases, unused.
 
 ### Fixed
 - A change or gone page found just before a crash or restart still reaches the webhook, and a few events it always refuses no longer hold up the rest.
@@ -98,7 +106,6 @@ There are no tagged releases yet.
 - Two watches that cover the same page both keep it.
 - Unused imports and other hits from ruff's default rules.
 - The proof upgrader checks the stamp on the OTSD server, not the local copy, so proofs can finally verify.
-- Merkle deltas are signed with the same key path as everything else, KMS included.
 - A version and its change record are written in one transaction.
 - A user agent with control or non-Latin-1 characters is refused (400) instead of breaking every fetch.
 - Saved robots rules are kept when robots.txt answers 429 or 5xx.

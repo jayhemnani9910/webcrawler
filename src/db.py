@@ -210,37 +210,6 @@ def init_db():
                 cur.execute("ALTER TABLE PageVersions ADD COLUMN %s TEXT" % col)
             except sqlite3.OperationalError:
                 pass  # another process added it first
-    # add cultural significance and preservation metrics tables
-    try:
-        cur.execute("ALTER TABLE Sites ADD COLUMN cultural_significance_score REAL DEFAULT 0.0")
-    except Exception:
-        pass
-    try:
-        cur.executescript('''
-        CREATE TABLE IF NOT EXISTS PreservationMetrics (
-            id INTEGER PRIMARY KEY,
-            site_id INTEGER,
-            knowledge_survival_rate REAL,
-            recorded_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS MerkleForest (
-            id INTEGER PRIMARY KEY,
-            site_id INTEGER,
-            tree_root TEXT,
-            tree_blob TEXT,
-            last_updated TEXT,
-            FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS KnowledgeNodes (
-            id INTEGER PRIMARY KEY,
-            node_hash TEXT UNIQUE,
-            payload TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-        ''')
-    except Exception:
-        pass
     # Every crawled page looks up its latest version, and the UI lists a site's
     # pages, so both used to scan the whole table.
     cur.execute("CREATE INDEX IF NOT EXISTS idx_pageversions_page ON PageVersions(page_id, archived_at)")
@@ -251,34 +220,6 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_changes_new ON Changes(page_version_new_id)")
     # Webhook calls that failed, waiting for the next crawl.
     cur.execute("CREATE TABLE IF NOT EXISTS WebhookQueue (id INTEGER PRIMARY KEY, body TEXT, queued_at TEXT)")
-    # crisis status table for emergency mode
-    try:
-        cur.executescript('''
-        CREATE TABLE IF NOT EXISTS CrisisStatus (
-            id INTEGER PRIMARY KEY,
-            active INTEGER DEFAULT 0,
-            activated_at TEXT,
-            note TEXT
-        );
-        ''')
-    except Exception:
-        pass
-    try:
-        cur.executescript('''
-        CREATE TABLE IF NOT EXISTS MerkleDeltas (
-            id INTEGER PRIMARY KEY,
-            site_id INTEGER,
-            delta_json TEXT,
-            signature TEXT,
-            sequence INTEGER DEFAULT 0,
-            signer_did TEXT,
-            lamport INTEGER DEFAULT 0,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY(site_id) REFERENCES Sites(id) ON DELETE CASCADE
-        );
-        ''')
-    except Exception:
-        pass
     conn.commit()
     conn.close()
 
@@ -775,13 +716,16 @@ def insert_change(old_vid, new_vid, added_text, removed_text, new_image_urls):
         _insert_change(conn.cursor(), old_vid, new_vid, added_text, removed_text, new_image_urls)
 
 
-def recent_changes(site_id=None, limit=20, offset=0):
-    """Detected changes, newest first, each with its page's url and site_id."""
+def recent_changes(site_id=None, limit=20, offset=0, chars=10**9):
+    """Detected changes, newest first, each with its page's url and site_id, and at
+    most so many chars of the added and of the removed text."""
     where, params = (' WHERE pv.site_id=?', (site_id,)) if site_id is not None else ('', ())
     conn = get_conn()
     rows = conn.execute(
-        "SELECT c.*, pv.site_id, pv.page_id, p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
-        " LEFT JOIN Pages p ON p.id=pv.page_id" + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
+        "SELECT c.id, c.page_version_old_id, c.page_version_new_id, c.new_image_urls, c.detected_at,"
+        " substr(c.added_text, 1, ?) AS added_text, substr(c.removed_text, 1, ?) AS removed_text,"
+        " pv.site_id, pv.page_id, p.url FROM Changes c JOIN PageVersions pv ON pv.id=c.page_version_new_id"
+        " LEFT JOIN Pages p ON p.id=pv.page_id" + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?", (chars, chars, *params, limit, offset)).fetchall()
     conn.close()
     return rows
 

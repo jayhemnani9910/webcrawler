@@ -22,6 +22,7 @@ x-watcher: &watcher
     WPS_ANCHOR_DIR: /var/lib/website-watcher/anchors
     WPS_WEBHOOK_URL: ${WPS_WEBHOOK_URL:-}
     WPS_ADMIN_TOKEN: ${WPS_ADMIN_TOKEN:-}
+    WPS_ALLOWED_HOSTS: ${WPS_ALLOWED_HOSTS:-}
 
 services:
   watcher:
