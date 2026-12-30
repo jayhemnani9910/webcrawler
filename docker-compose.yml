@@ -39,13 +39,6 @@ services:
       <<: *env
       WPS_LOG_DIR: /var/lib/website-watcher/logs/crawler
     restart: unless-stopped
-  archivebox:
-    image: archivebox/archivebox:0.7.3  # "latest" does not start and has another port
-    # Note: configure volumes for persistent archive storage
-    volumes:
-      - ./archivebox_data:/data
-    ports:
-      - "127.0.0.1:8000:8000"
 
 volumes:
   watcher_db:

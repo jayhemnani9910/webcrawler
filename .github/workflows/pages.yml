@@ -59,18 +59,23 @@ jobs:
             python -m pip install markdown
             python - <<'PY'
           import pathlib
+          import re
+          import shutil
+
           import markdown
 
           readme_path = pathlib.Path('README.md')
           md = readme_path.read_text(encoding='utf-8')
           body = markdown.markdown(md, extensions=['fenced_code', 'tables', 'toc'])
+          # Files of the repository are read on GitHub; pictures are copied along below.
+          body = re.sub(r'href="(?!https?:|#|mailto:)', 'href="https://github.com/jayhemnani9910/webcrawler/blob/master/', body)
 
           html = f'''<!doctype html>
           <html lang="en">
           <head>
             <meta charset="utf-8" />
             <meta name="viewport" content="width=device-width, initial-scale=1" />
-            <title>{readme_path.parent.name}</title>
+            <title>webcrawler: watch sites for changes</title>
             <style>
               :root {{ color-scheme: light dark; }}
               body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; }}
@@ -90,6 +95,8 @@ jobs:
 
           pathlib.Path('site').mkdir(exist_ok=True)
           pathlib.Path('site/index.html').write_text(html, encoding='utf-8')
+          pathlib.Path('site/docs').mkdir(exist_ok=True)
+          shutil.copy('docs/demo.gif', 'site/docs/')
           PY
           else
             cat > site/index.html <<'HTML'
