@@ -950,8 +950,9 @@ def test_a_refused_webhook_stays_when_a_site_is_removed_meanwhile(web, monkeypat
 
 
 @pytest.fixture
-def receiver(monkeypatch):
-    """A real webhook receiver at /hook; answer(handler, event) decides what it says."""
+def receiver(web, monkeypatch):
+    """A real webhook receiver at /hook; answer(handler, event) decides what it says.
+    web for an empty database of its own."""
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             event = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
