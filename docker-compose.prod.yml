@@ -31,7 +31,7 @@ services:
     restart: unless-stopped
 
   archivebox:
-    image: archivebox/archivebox:latest
+    image: archivebox/archivebox:0.7.3  # "latest" does not start and has another port
     environment:
       - PUID=1000
       - PGID=1000
