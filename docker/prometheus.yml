@@ -6,7 +6,3 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ['watcher:1212']
-
-  - job_name: 'archivebox'
-    static_configs:
-      - targets: ['archivebox:8000']

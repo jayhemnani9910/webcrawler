@@ -59,6 +59,7 @@ There are no tagged releases yet.
 - pynacl 1.6.2, Flask 3.1.3 in otsd-sim, Docker images on Python 3.14. python-dateutil dropped.
 
 ### Removed
+- The ArchiveBox container in both compose files. The watcher runs the `archivebox` command and never talked to that container. Its snapshots stay in `archivebox_data`; add `--remove-orphans` once to stop the old container.
 - The experimental multi-node sync (Merkle deltas, gossip, P2P, DID, the libp2p relay, IPFS): a node only ever accepted its own key, so two nodes could not talk. `/api/merkle/*` went with it.
 - `/admin/crisis_mode` and `/admin/global_preservation_health`: nothing wrote or read what they showed. Old tables stay in existing databases, unused.
 
