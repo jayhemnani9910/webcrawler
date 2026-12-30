@@ -107,6 +107,8 @@ A public site cannot send the crawler into your own network. With `--browser`, a
 
 ## Web UI and API
 
+The web UI answers to IP addresses, `localhost`, names without a dot and `.local` names. To reach it by another name (`nas.example.net`, or a domain on a reverse proxy), list that name in `WPS_ALLOWED_HOSTS`, or it answers 403.
+
 | Route | What it does |
 |-------|--------------|
 | `/` | Watched sites with page counts and last crawl time |
