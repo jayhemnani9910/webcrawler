@@ -192,6 +192,17 @@ def extract_page_text(html: str, selector: str = None) -> str:
     return '\n'.join(line for line in lines if line)
 
 
+# Soft hyphen, zero-width space, direction marks, word joiner, byte order mark. Not the
+# joiners inside emoji and Persian words.
+INVISIBLE = re.compile('[\u00ad\u200b\u200e\u200f\u2060\ufeff]')
+
+
+def without_invisible(text: str) -> str:
+    """text without characters nobody sees: "Do&shy;nau" was not found as Donau, and a
+    hyphenation plugin switched on changed every page."""
+    return '\n'.join(line.strip() for line in INVISIBLE.sub('', text).split('\n') if line.strip())
+
+
 def compile_ignore_patterns(patterns: str) -> list:
     """One regular expression per line; blank lines are skipped. Raises
     ValueError naming the first line that is not a valid expression."""

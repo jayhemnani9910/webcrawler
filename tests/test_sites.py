@@ -1051,6 +1051,41 @@ def test_a_page_that_only_loses_or_gains_its_last_slash_is_not_lost(web, monkeyp
     assert ('archived',) == _all("SELECT status FROM Pages WHERE url LIKE '%about%'")[0]
 
 
+def test_characters_nobody_sees_are_no_change_and_do_not_hide_a_word(web):
+    url = 'https://shipping.example/a'
+    web[url] = (200, '<p>Donau&shy;dampf&shy;schiff</p><p>Emoji \U0001f468\u200d\U0001f469</p><p>&#8203;</p>')
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    assert _all('SELECT content_text FROM PageVersions') == [('Donaudampfschiff\nEmoji \U0001f468\u200d\U0001f469',)]
+    assert len(db.search_page_versions('Donaudampfschiff')) == 1
+    # Stored with them by an older version.
+    conn = db.get_conn()
+    conn.execute("UPDATE PageVersions SET content_hash='x', content_text='Donau\u00addampf\u00adschiff\nEmoji \U0001f468\u200d\U0001f469'")
+    conn.commit()
+    conn.close()
+    sw.run_cycle()
+    assert _all('SELECT * FROM Changes') == []
+    web[url] = (200, '<p>Donaudampf&shy;schiffe</p><p>Emoji \U0001f468\u200d\U0001f469</p>')
+    sw.run_cycle()
+    assert _all('SELECT added_text, removed_text FROM Changes') == [('Donaudampfschiffe', 'Donaudampfschiff')]
+
+
+def test_a_misread_letter_that_ends_in_an_unseen_character_is_no_change(web):
+    url = 'https://libros.example/a'
+    web[url] = (200, _html('Guía rápida: 5 euros'))
+    sw = crawler.SiteWatcher()
+    sw.add_site(url, only_page=True)
+    sw.run_cycle()
+    conn = db.get_conn()
+    conn.execute("UPDATE PageVersions SET read_as=NULL, read_from=NULL, content_hash='x', content_text=?",
+                 ('Guía rápida: 5 euros'.encode().decode('latin-1'),))
+    conn.commit()
+    conn.close()
+    sw.run_cycle()
+    assert _all('SELECT * FROM Changes') == []
+
+
 def test_the_excerpt_of_a_long_page_shows_the_word_found(web):
     filler = '<br>'.join('particle %d' % i for i in range(2000))
     web['https://long.example/a'] = (200, 'İİİİ co\x02operate ' + filler + '<br>Our Café has art and sourdough<br>' + filler)

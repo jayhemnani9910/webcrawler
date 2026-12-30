@@ -694,7 +694,7 @@ class SiteWatcher:
                 counts['failed'] += 1
                 db.set_page_status(page_id, 'failed (text extraction)')
                 continue
-            text = text.replace('\0', '')  # the sqlite3 command, and a backup made with it, stop there
+            text = utils.without_invisible(text).replace('\0', '')  # the sqlite3 command, and a backup made with it, stop there
             if not text:
                 # Mostly pages drawn by JavaScript. Stored as a version, one blank
                 # answer looked like all the text being removed and then added again.
@@ -714,7 +714,7 @@ class SiteWatcher:
             last_ver = db.latest_page_version(page_id)
             # Patterns only decide what counts as a change; the stored text stays
             # whole. Both sides are filtered, so editing the patterns is no change.
-            old_seen = utils.drop_ignored(last_ver['content_text'], ignore) if last_ver else None
+            old_seen = utils.drop_ignored(utils.without_invisible(last_ver['content_text']), ignore) if last_ver else None
             new_seen = utils.drop_ignored(text, ignore)
             # A page read in a new way is not a changed page: store it, report nothing.
             read_as = db.reading_settings(site_row)
@@ -733,7 +733,8 @@ class SiteWatcher:
                 db.mark_page_archived(page_id, archived_at, validators)
                 logger.info('No meaningful change for %s', url)
                 continue
-            if last_ver and not last_ver['read_as'] and utils.was_misread(old_seen, new_seen):
+            # The text as stored: a misread í is an Ã and a soft hyphen.
+            if last_ver and not last_ver['read_as'] and utils.was_misread(utils.drop_ignored(last_ver['content_text'], ignore), new_seen):
                 reread = True  # stored by an older version, which misread some letters
             # Sign the page, time and previous version together with the text's hash.
             record = envelope.build(url, archived_at, h, images, last_ver['content_hash_chain'] if last_ver else None)
