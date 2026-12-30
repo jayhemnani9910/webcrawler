@@ -248,15 +248,16 @@ def _post_webhook(change, patience=10):
         # Only the status counts. An answer that never ended held up the crawl.
         r = within(MAX_WEBHOOK_SECONDS, lambda: requests.post(url, json=change, timeout=(10, patience), stream=True))
         r.close()
-        if getattr(r, 'history', None) and r.request.method != 'POST' and (
-                r.history[0].status_code == 301 or urlparse(r.url).path.rstrip('/') == urlparse(url).path.rstrip('/')):
+        asked, answered = urlparse(url), urlparse(r.url) if getattr(r, 'history', None) else None
+        if answered and r.request.method != 'POST' and (r.history[0].status_code == 301 or (
+                answered.path.rstrip('/'), answered.query) == (asked.path.rstrip('/'), asked.query)):
             # The hook has moved (https://, a slash at the end), and the redirect made
             # the POST a GET: the change was lost. A 302 or 303 to some other page
             # is how a few hooks answer after taking it.
             logger.warning('Webhook %s redirects to %s; set WPS_WEBHOOK_URL to its final address',
-                           host, urlparse(r.url).scheme + '://' + urlparse(r.url).netloc.rpartition('@')[2])
+                           host, answered.scheme + '://' + answered.netloc.rpartition('@')[2])
             return None
-        if getattr(r, 'history', None) and LOGIN_PATH.search(urlparse(r.url).path):
+        if answered and LOGIN_PATH.search(answered.path):
             logger.warning('Webhook %s redirects to a login form, nothing arrives there', host)
             return None
         if r.status_code < 400:

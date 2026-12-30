@@ -996,6 +996,19 @@ def test_a_receiver_that_hangs_up_on_one_event_gets_the_others(receiver):
     assert [json.loads(r['body'])['n'] for r in db.queued_webhooks()] == [1]
 
 
+@pytest.mark.parametrize('code', [302, 303])
+def test_a_receiver_that_answers_with_its_receipt_page_has_taken_the_event(receiver, code):
+    def answer(handler, event):
+        receiver.got.append(event['n'])
+        receiver.redirect(handler, code, '/hook?receipt=1')
+    receiver.answer = answer
+    for n in (1, 2):
+        db.queue_webhook({'n': n, 'page_url': 'x'})
+    crawler.send_queued_webhooks()
+    crawler.send_queued_webhooks()
+    assert receiver.got == [1, 2] and db.queued_webhooks() == []
+
+
 @pytest.mark.parametrize('code, to', [(301, '/hook/'), (302, '/login?rd=x')])
 def test_an_event_that_a_redirect_swallowed_waits_and_no_password_is_logged(receiver, caplog, code, to):
     receiver.answer = lambda handler, event: receiver.redirect(handler, code, 'http://me:S3cret@127.0.0.1:%s%s' % (receiver.port, to))
